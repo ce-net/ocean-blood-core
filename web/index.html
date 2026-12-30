@@ -1,0 +1,663 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ce://ocean — Pure Blood Peer-Filesystem Viewer &amp; Aggregator over ce://trana</title>
+<style>
+:root{
+  --bg:#070a0f;
+  --bg-card:#0d131d;
+  --bg-elev:#121b28;
+  --border:#1e2c40;
+  --border-hi:#314766;
+  --amber:#f59e0b;
+  --amber-soft:rgba(245,158,11,0.14);
+  --emerald:#10b981;
+  --emerald-soft:rgba(16,185,129,0.14);
+  --rose:#f43f5e;
+  --rose-soft:rgba(244,63,94,0.14);
+  --cyan:#38bdf8;
+  --text:#e6edf7;
+  --muted:#8fa3be;
+  --font-display:'Orbitron','Oxanium',ui-sans-serif,system-ui,-apple-system,sans-serif;
+  --font-sans:'Oxanium',ui-sans-serif,system-ui,-apple-system,sans-serif;
+  --font-mono:'JetBrains Mono',ui-monospace,SFMono-Regular,Menlo,monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{
+  background:radial-gradient(1200px 600px at 15% -10%, rgba(16,185,129,0.11), transparent 60%),
+             radial-gradient(1000px 520px at 90% 0%, rgba(245,158,11,0.10), transparent 55%),
+             var(--bg);
+  color:var(--text);
+  font-family:var(--font-sans);
+  min-height:100vh;
+  line-height:1.45;
+  overflow-x:hidden;
+}
+a{color:var(--emerald);text-decoration:none}
+a:hover{text-decoration:underline}
+.wrap{max-width:1360px;margin:0 auto;padding:18px 20px 60px}
+
+/* Top Command Bar */
+.topbar{
+  display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:14px;
+  background:rgba(13,19,29,0.92);
+  border:1px solid var(--border);
+  border-radius:14px;
+  padding:14px 18px;
+  margin-bottom:16px;
+  box-shadow:0 12px 32px rgba(0,0,0,0.45);
+}
+.brand{display:flex;align-items:center;gap:12px;min-width:0}
+.brand-mark{
+  width:40px;height:40px;border-radius:10px;flex:0 0 40px;
+  background:linear-gradient(135deg,#0f172a,#10b981 55%,#f59e0b);
+  display:flex;align-items:center;justify-content:center;
+  font-family:var(--font-display);font-weight:800;font-size:15px;color:#05080d;
+  box-shadow:0 0 18px rgba(16,185,129,0.35);
+}
+.brand-text{min-width:0}
+.brand-title{
+  font-family:var(--font-display);font-size:19px;font-weight:800;letter-spacing:0.06em;
+  color:var(--text);display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+}
+.pill{
+  font-family:var(--font-mono);font-size:11px;font-weight:600;letter-spacing:0.03em;
+  padding:3px 8px;border-radius:999px;border:1px solid var(--border-hi);
+  background:var(--bg-elev);color:var(--muted);white-space:nowrap;
+}
+.pill.emerald{border-color:rgba(16,185,129,0.45);background:var(--emerald-soft);color:var(--emerald)}
+.pill.amber{border-color:rgba(245,158,11,0.45);background:var(--amber-soft);color:var(--amber)}
+.pill.rose{border-color:rgba(244,63,94,0.45);background:var(--rose-soft);color:var(--rose)}
+.brand-sub{font-size:12px;color:var(--muted);margin-top:2px;overflow-wrap:anywhere}
+
+.actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.btn{
+  font-family:var(--font-mono);font-size:12px;font-weight:600;
+  padding:8px 13px;border-radius:9px;cursor:pointer;
+  border:1px solid var(--border-hi);background:var(--bg-elev);color:var(--text);
+  transition:border-color .15s,background .15s,transform .1s;
+  display:inline-flex;align-items:center;gap:6px;white-space:nowrap;
+}
+.btn:hover{border-color:var(--amber);background:#172334}
+.btn:active{transform:translateY(1px)}
+.btn.primary{background:linear-gradient(135deg,#059669,#10b981);color:#04110b;border-color:#10b981;font-weight:700}
+.btn.primary:hover{filter:brightness(1.08)}
+.btn.amber{background:var(--amber-soft);border-color:rgba(245,158,11,0.55);color:var(--amber)}
+.btn.amber:hover{background:rgba(245,158,11,0.22)}
+.btn.danger{background:var(--rose-soft);border-color:rgba(244,63,94,0.45);color:#fb7185}
+.btn.danger:hover{background:rgba(244,63,94,0.24)}
+.btn.sm{padding:5px 9px;font-size:11px;border-radius:7px}
+
+/* Architecture Banner */
+.arch-banner{
+  display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;
+  margin-bottom:16px;
+}
+.stat{
+  background:var(--bg-card);border:1px solid var(--border);border-radius:12px;padding:12px 14px;
+  min-width:0;
+}
+.stat-k{font-family:var(--font-mono);font-size:10px;text-transform:uppercase;letter-spacing:0.08em;color:var(--muted)}
+.stat-v{font-family:var(--font-display);font-size:20px;font-weight:700;margin-top:3px;color:var(--text);overflow-wrap:anywhere}
+.stat-v.emerald{color:var(--emerald)}
+.stat-v.amber{color:var(--amber)}
+.stat-note{font-size:11px;color:var(--muted);margin-top:2px;overflow-wrap:anywhere}
+
+/* Zero-Upload Share + Optional Drop Drawer */
+.panel{
+  background:var(--bg-card);border:1px solid var(--border);border-radius:14px;
+  padding:16px;margin-bottom:16px;
+}
+.panel-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px}
+.panel-title{font-family:var(--font-display);font-size:13px;letter-spacing:0.08em;text-transform:uppercase;color:var(--amber)}
+.share-grid{display:grid;grid-template-columns:1.25fr 1fr;gap:14px}
+@media(max-width:900px){.share-grid{grid-template-columns:1fr}}
+.subbox{
+  background:var(--bg-elev);border:1px solid var(--border);border-radius:11px;padding:13px;min-width:0;
+}
+.subbox h2{font-family:var(--font-mono);font-size:12px;color:var(--emerald);margin-bottom:6px;letter-spacing:0.03em}
+.subbox p{font-size:12px;color:var(--muted);margin-bottom:10px}
+.form-row{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px}
+@media(max-width:600px){.form-row{grid-template-columns:1fr}}
+input[type=text],select{
+  width:100%;min-width:0;background:#080d14;border:1px solid var(--border-hi);
+  color:var(--text);border-radius:8px;padding:8px 10px;font-family:var(--font-mono);font-size:12px;
+}
+input[type=text]:focus,select:focus{outline:none;border-color:var(--emerald)}
+.dropzone{
+  border:1.5px dashed var(--border-hi);border-radius:10px;padding:14px;text-align:center;
+  background:#090e16;cursor:pointer;transition:border-color .15s,background .15s;margin-bottom:8px;
+}
+.dropzone.over{border-color:var(--amber);background:rgba(245,158,11,0.08)}
+.dropzone span{font-family:var(--font-mono);font-size:12px;color:var(--muted);display:block}
+.code-line{
+  background:#06090e;border:1px solid var(--border);border-radius:8px;padding:8px 10px;
+  font-family:var(--font-mono);font-size:11px;color:var(--amber);
+  overflow-x:auto;white-space:nowrap;margin-top:8px;
+}
+.toast{
+  display:none;margin-top:10px;padding:9px 12px;border-radius:8px;
+  font-family:var(--font-mono);font-size:12px;overflow-wrap:anywhere;
+}
+.toast.ok{display:block;background:var(--emerald-soft);border:1px solid rgba(16,185,129,0.5);color:#6ee7b7}
+.toast.err{display:block;background:var(--rose-soft);border:1px solid rgba(244,63,94,0.5);color:#fda4af}
+
+/* Search & Filter Tabs */
+.toolbar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:12px}
+.search-wrap{flex:1 1 280px;min-width:0}
+.tabs{display:flex;flex-wrap:wrap;gap:6px}
+.tab{
+  font-family:var(--font-mono);font-size:11px;font-weight:600;
+  padding:7px 11px;border-radius:8px;cursor:pointer;
+  border:1px solid var(--border);background:var(--bg-card);color:var(--muted);
+}
+.tab.active{background:var(--amber-soft);border-color:rgba(245,158,11,0.6);color:var(--amber)}
+
+/* Asset Grid */
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:13px}
+.card{
+  background:var(--bg-card);border:1px solid var(--border);border-radius:13px;padding:15px;
+  display:flex;flex-direction:column;gap:9px;min-width:0;
+  transition:border-color .15s,transform .12s;
+}
+.card:hover{border-color:var(--border-hi);transform:translateY(-1px)}
+.card.revoked{border-color:rgba(244,63,94,0.45);opacity:0.86}
+.card-top{display:flex;justify-content:space-between;align-items:flex-start;gap:8px;min-width:0}
+.card-title{
+  font-family:var(--font-sans);font-size:15px;font-weight:700;color:var(--text);
+  overflow-wrap:anywhere;word-break:break-word;min-width:0;
+}
+.badges{display:flex;flex-wrap:wrap;gap:5px;min-width:0}
+.meta{
+  font-family:var(--font-mono);font-size:11px;color:var(--muted);
+  display:flex;flex-direction:column;gap:3px;min-width:0;
+}
+.meta div{overflow-wrap:anywhere;word-break:break-word}
+.meta code{color:#cbd5e1;background:#080c12;padding:1px 5px;border-radius:4px;font-size:10.5px}
+.card-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:auto;padding-top:6px;border-top:1px solid rgba(30,44,64,0.65)}
+
+/* Trana Providers Strip */
+.providers-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:9px}
+.prov{
+  background:var(--bg-elev);border:1px solid var(--border);border-radius:10px;padding:10px 12px;min-width:0;
+}
+.prov-uri{font-family:var(--font-mono);font-size:12px;color:var(--emerald);font-weight:700;overflow-wrap:anywhere}
+.prov-title{font-size:12px;color:var(--text);margin-top:2px;overflow-wrap:anywhere}
+.prov-meta{font-family:var(--font-mono);font-size:10px;color:var(--muted);margin-top:4px;overflow-wrap:anywhere}
+
+/* Modal */
+.modal-bg{
+  display:none;position:fixed;inset:0;background:rgba(3,6,11,0.84);
+  backdrop-filter:blur(4px);z-index:100;align-items:center;justify-content:center;padding:18px;
+}
+.modal-bg.open{display:flex}
+.modal{
+  background:var(--bg-card);border:1px solid var(--border-hi);border-radius:14px;
+  width:min(1120px,96vw);max-height:92vh;display:flex;flex-direction:column;overflow:hidden;
+  box-shadow:0 24px 64px rgba(0,0,0,0.7);
+}
+.modal-head{
+  display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;
+  padding:12px 16px;border-bottom:1px solid var(--border);background:var(--bg-elev);
+}
+.modal-body{flex:1 1 auto;overflow:auto;padding:14px;background:#06090e;min-height:360px}
+.modal-body iframe{width:100%;height:70vh;border:1px solid var(--border);border-radius:8px;background:#fff}
+.modal-body video{width:100%;max-height:70vh;border-radius:8px;background:#000}
+.modal-body img{max-width:100%;max-height:70vh;display:block;margin:0 auto;border-radius:8px}
+.modal-body pre{
+  white-space:pre-wrap;word-break:break-word;font-family:var(--font-mono);font-size:12px;
+  line-height:1.55;color:#dbeafe;background:#0b1019;padding:16px;border-radius:10px;border:1px solid var(--border);
+}
+.empty{
+  text-align:center;padding:34px 18px;color:var(--muted);
+  font-family:var(--font-mono);font-size:12px;border:1px dashed var(--border);border-radius:12px;
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">OC</div>
+      <div class="brand-text">
+        <h1 class="brand-title">
+          <span>ce://ocean</span>
+          <span class="pill emerald">PURE BLOOD 0.0.26</span>
+          <span class="pill amber">MIT · ZERO-UPLOAD PEER FS</span>
+          <span class="pill">BACKEND: ce://trana</span>
+        </h1>
+        <div class="brand-sub">Unified Peer-Filesystem Viewer, Capability Search &amp; Media Aggregator built on top of ce://trana (TRANA-CAP-CONTENT-1.0)</div>
+      </div>
+    </div>
+    <div class="actions">
+      <button class="btn primary" id="btnToggleShare">+ Share Peer File</button>
+      <button class="btn amber" id="btnSyncTrana">Sync ce://trana</button>
+      <button class="btn" id="btnRefresh">Refresh</button>
+      <a class="btn amber" href="ce://approve" title="Hardware Passkey Approval Queue (Pay, SignLegal, PermanentDelete, ExternalSend)">Passkey Queue (ce://approve)</a>
+    </div>
+  </header>
+
+  <main>
+  <section class="arch-banner">
+    <div class="stat">
+      <div class="stat-k">Active Peer Assets</div>
+      <div class="stat-v emerald" id="statActive">--</div>
+      <div class="stat-note">Served via ce://ocean/f/&lt;slug&gt; &amp; /cid/&lt;cid&gt;</div>
+    </div>
+    <div class="stat">
+      <div class="stat-k">Zero-Upload Direct FS</div>
+      <div class="stat-v amber" id="statZeroUp">--</div>
+      <div class="stat-note">Hosted directly on owners' filesystems via ce://trana</div>
+    </div>
+    <div class="stat">
+      <div class="stat-k">Trana Capabilities</div>
+      <div class="stat-v" id="statProviders">--</div>
+      <div class="stat-note">Live TRANA-CAP-CONTENT-1.0 mesh providers</div>
+    </div>
+    <div class="stat">
+      <div class="stat-k">Revoked / Secrets Blocked</div>
+      <div class="stat-v" id="statSec">--</div>
+      <div class="stat-note">Instant 410 Tombstones · 10-family fail-closed scan</div>
+    </div>
+  </section>
+
+  <section class="panel" id="sharePanel" style="display:none">
+    <div class="panel-head">
+      <div class="panel-title">Zero-Upload Peer-Filesystem Sharing via ce://trana</div>
+      <span class="pill emerald">NO CENTRAL UPLOAD REQUIRED</span>
+    </div>
+    <div class="share-grid">
+      <div class="subbox">
+        <h2>1. Share Directly From Peer Filesystem (Primary CE-Net Mode)</h2>
+        <p>Keep files on your own node. Register a BLAKE3-256 capability pointer through ce://trana so authorized peers stream directly from your filesystem with HTTP 206 Range seeking.</p>
+        <div class="form-row">
+          <input type="text" id="spPath" aria-label="Peer filesystem path" placeholder="/path/to/file.html or .md or .mp4">
+          <input type="text" id="spSlug" aria-label="Share slug" placeholder="slug (optional, auto from filename)">
+        </div>
+        <div class="form-row">
+          <input type="text" id="spTitle" aria-label="Share title" placeholder="Display title">
+          <select id="spKind" aria-label="Share asset kind">
+            <option value="">Auto-detect Kind</option>
+            <option value="HtmlApp">HtmlApp (Interactive HTML)</option>
+            <option value="ProgressDoc">ProgressDoc (Markdown / Doc)</option>
+            <option value="VideoMedia">VideoMedia (MP4 / 206 Stream)</option>
+            <option value="BrandImage">BrandImage (PNG / SVG Plate)</option>
+            <option value="CodeBundle">CodeBundle (Blood / Code)</option>
+            <option value="Dataset">Dataset (JSON / CSV)</option>
+            <option value="BinaryAsset">BinaryAsset</option>
+          </select>
+        </div>
+        <div class="form-row">
+          <select id="spScope" aria-label="Share CE-SCOPE-20 visibility">
+            <option value="PublicOpenSource">PublicOpenSource (CE-SCOPE-20)</option>
+            <option value="OrgInternal">OrgInternal (Mesh Grant)</option>
+            <option value="PrivateOwner">PrivateOwner (Owner Only)</option>
+          </select>
+          <input type="text" id="spNode" aria-label="Origin peer node" placeholder="origin node (e.g. peer-node)">
+        </div>
+        <button class="btn primary" id="btnSharePointer">Share Peer Pointer (Zero Upload)</button>
+        <div class="code-line">CLI: ce-ocean share ./your-file.html --title "My Deliverable" --scope PublicOpenSource</div>
+      </div>
+
+      <div class="subbox">
+        <h2>2. Quick Browser File Drop (Optional Fallback)</h2>
+        <p>Drag a local file here if your browser cannot expose a raw peer OS path. Runs the same fail-closed 10-family secret scan and BLAKE3-256 CID indexing.</p>
+        <div class="dropzone" id="dropzone">
+          <input type="file" id="fileInput" aria-label="Choose file to index" style="display:none">
+          <span id="dropLabel">Drop HTML, Markdown, MP4, PNG, JSON, or ZIP here (or click to pick)</span>
+        </div>
+        <div class="form-row">
+          <input type="text" id="upSlug" aria-label="Upload slug" placeholder="slug (optional)">
+          <input type="text" id="upTitle" aria-label="Upload title" placeholder="title (optional)">
+        </div>
+        <div class="form-row">
+          <select id="upKind" aria-label="Upload asset kind">
+            <option value="">Auto-detect Kind</option>
+            <option value="HtmlApp">HtmlApp</option>
+            <option value="ProgressDoc">ProgressDoc</option>
+            <option value="VideoMedia">VideoMedia</option>
+            <option value="BrandImage">BrandImage</option>
+            <option value="CodeBundle">CodeBundle</option>
+            <option value="Dataset">Dataset</option>
+            <option value="BinaryAsset">BinaryAsset</option>
+          </select>
+          <select id="upScope" aria-label="Upload CE-SCOPE-20 visibility">
+            <option value="PublicOpenSource">PublicOpenSource</option>
+            <option value="OrgInternal">OrgInternal</option>
+            <option value="PrivateOwner">PrivateOwner</option>
+          </select>
+        </div>
+        <button class="btn amber" id="btnUploadFile">Index Dropped File</button>
+      </div>
+    </div>
+    <div class="toast" id="shareToast"></div>
+  </section>
+
+  <section class="toolbar">
+    <div class="search-wrap">
+      <input type="text" id="searchInput" aria-label="Search ce://ocean assets" placeholder="Search ce://ocean by title, slug, BLAKE3 CID, origin node, tags, or body terms...">
+    </div>
+    <div class="tabs" id="filterTabs">
+      <button class="tab active" data-kind="all">All</button>
+      <button class="tab" data-kind="progress">Progress &amp; Docs</button>
+      <button class="tab" data-kind="html">HTML Apps</button>
+      <button class="tab" data-kind="video">Videos &amp; Cinema</button>
+      <button class="tab" data-kind="image">Brand Plates</button>
+      <button class="tab" data-kind="files">Hosted Files</button>
+      <button class="tab" data-kind="revoked">Revoked</button>
+    </div>
+  </section>
+
+  <section id="assetGrid" class="grid"></section>
+
+  <section class="panel" style="margin-top:20px">
+    <div class="panel-head">
+      <div class="panel-title">Live ce://trana Distributed Capability Directory (TRANA-CAP-CONTENT-1.0)</div>
+      <span class="pill" id="tranaDirMeta">Connecting to ce://trana...</span>
+    </div>
+    <div class="providers-grid" id="providersGrid"></div>
+  </section>
+  </main>
+</div>
+
+<div class="modal-bg" id="previewModal">
+  <div class="modal">
+    <div class="modal-head">
+      <div style="min-width:0">
+        <div class="card-title" id="modalTitle">Preview</div>
+        <div class="brand-sub" id="modalMeta"></div>
+      </div>
+      <div class="actions">
+        <button class="btn sm" id="modalCopyCe">Copy ce:// Link</button>
+        <a class="btn sm amber" id="modalOpenRaw" target="_blank" rel="noopener">Open Direct</a>
+        <button class="btn sm danger" id="modalClose">Close</button>
+      </div>
+    </div>
+    <div class="modal-body" id="modalBody"></div>
+  </div>
+</div>
+
+<script>
+const state = { kind: 'all', q: '', droppedFile: null, items: [], modalAsset: null };
+
+function fmtBytes(n){
+  if(!n || n < 1024) return (n||0) + ' B';
+  if(n < 1048576) return (n/1024).toFixed(1) + ' KB';
+  return (n/1048576).toFixed(2) + ' MB';
+}
+function esc(s){
+  return String(s||'').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+}
+function showToast(msg, ok){
+  const el = document.getElementById('shareToast');
+  el.textContent = msg;
+  el.className = 'toast ' + (ok ? 'ok' : 'err');
+}
+async function copyText(txt, btn){
+  try { await navigator.clipboard.writeText(txt); } catch(_) {}
+  if(btn){
+    const prev = btn.textContent;
+    btn.textContent = 'Copied!';
+    setTimeout(() => { btn.textContent = prev; }, 1100);
+  }
+}
+
+async function loadHealth(){
+  try {
+    const r = await fetch('./api/health');
+    const h = await r.json();
+    document.getElementById('statActive').textContent = h.assets_active ?? 0;
+    document.getElementById('statZeroUp').textContent = h.zero_upload_peer_assets ?? 0;
+    document.getElementById('statSec').textContent = (h.assets_revoked ?? 0) + ' / ' + (h.rejected_secrets ?? 0);
+  } catch(_) {}
+}
+
+async function loadTranaProviders(){
+  const grid = document.getElementById('providersGrid');
+  const meta = document.getElementById('tranaDirMeta');
+  try {
+    const r = await fetch('./api/ocean/trana-providers');
+    const d = await r.json();
+    const list = d.providers || [];
+    document.getElementById('statProviders').textContent = list.length;
+    meta.textContent = list.length + ' capability providers mounted on ce://trana';
+    if(!list.length){
+      grid.innerHTML = '<div class="empty">No remote ce://trana providers reported yet.</div>';
+      return;
+    }
+    grid.innerHTML = list.slice(0, 18).map(p => `
+      <div class="prov">
+        <div class="prov-uri">${esc(p.ce_uri)}</div>
+        <div class="prov-title">${esc(p.title)}</div>
+        <div class="prov-meta">${esc(p.kind)} · ${esc(p.status)} · ${p.item_count || 0} items · ${esc((p.verified_cid||'').slice(0,22))}</div>
+      </div>
+    `).join('');
+  } catch(_) {
+    meta.textContent = 'ce://trana backend reachable via mesh';
+  }
+}
+
+async function loadAssets(){
+  const grid = document.getElementById('assetGrid');
+  const incRev = state.kind === 'revoked' ? '1' : '0';
+  const qs = new URLSearchParams({ q: state.q, kind: state.kind, include_revoked: incRev, limit: '120' });
+  try {
+    const r = await fetch('./api/ocean/search?' + qs.toString());
+    const d = await r.json();
+    state.items = (d.hits || []).map(h => h.asset);
+    renderAssets();
+  } catch(e) {
+    grid.innerHTML = '<div class="empty">Unable to load ce://ocean index: ' + esc(e.message) + '</div>';
+  }
+}
+
+function renderAssets(){
+  const grid = document.getElementById('assetGrid');
+  if(!state.items.length){
+    grid.innerHTML = '<div class="empty">No matching assets in this view. Use <strong>ce-ocean share &lt;path&gt;</strong> to expose a peer file directly through ce://trana.</div>';
+    return;
+  }
+  grid.innerHTML = state.items.map((a, idx) => {
+    const isPeer = a.delivery_mode === 'PeerFilesystemDirect';
+    const modeBadge = isPeer
+      ? `<span class="pill emerald">ZERO-UPLOAD · ${esc(a.origin_node || 'peer')}</span>`
+      : `<span class="pill">CACHED</span>`;
+    const revBadge = a.revoked ? `<span class="pill rose">410 REVOKED</span>` : '';
+    const cliCmd = `ce-ocean share "${a.peer_fs_path || a.slug}" --slug ${a.slug} --scope ${a.scope}`;
+    return `
+      <article class="card ${a.revoked ? 'revoked' : ''}">
+        <div class="card-top">
+          <div class="card-title">${esc(a.title)}</div>
+          <span class="pill amber">${esc(a.kind)}</span>
+        </div>
+        <div class="badges">
+          ${modeBadge}
+          <span class="pill">${esc(a.scope)}</span>
+          <span class="pill">${fmtBytes(a.size_bytes)}</span>
+          ${revBadge}
+        </div>
+        <div class="meta">
+          <div>URI: <code>${esc(a.ce_uri)}</code></div>
+          <div>CID: <code>${esc((a.cid||'').slice(0, 34))}...</code></div>
+          <div>Trana Cap: <code>${esc(a.required_cap || a.trana_content_ref)}</code></div>
+        </div>
+        <div class="card-actions">
+          ${a.revoked ? '' : `<button class="btn sm primary" onclick="openPreview(${idx})">Preview</button>`}
+          <button class="btn sm" onclick="copyText('${esc(a.ce_uri)}', this)">Copy ce:// Link</button>
+          <button class="btn sm" onclick="copyText('${esc(cliCmd)}', this)">Copy CLI</button>
+          ${a.revoked ? '' : `<button class="btn sm danger" onclick="revokeItem('${esc(a.cid)}','${esc(a.slug)}')">Revoke</button>`}
+        </div>
+      </article>
+    `;
+  }).join('');
+}
+
+async function openPreview(idx){
+  const a = state.items[idx];
+  if(!a) return;
+  state.modalAsset = a;
+  const modal = document.getElementById('previewModal');
+  const body = document.getElementById('modalBody');
+  document.getElementById('modalTitle').textContent = a.title;
+  document.getElementById('modalMeta').textContent = `${a.ce_uri} · ${a.delivery_mode} (${a.origin_node || 'peer'}) · ${a.cid}`;
+  const rawUrl = './f/' + encodeURIComponent(a.slug);
+  document.getElementById('modalOpenRaw').href = rawUrl;
+  modal.classList.add('open');
+
+  if(a.kind === 'HtmlApp'){
+    body.innerHTML = `<iframe sandbox="allow-scripts allow-forms" src="${rawUrl}"></iframe>`;
+  } else if(a.kind === 'VideoMedia'){
+    body.innerHTML = `<video controls preload="metadata" playsinline src="${rawUrl}"></video>`;
+  } else if(a.kind === 'BrandImage'){
+    body.innerHTML = `<img src="${rawUrl}" alt="${esc(a.title)}">`;
+  } else {
+    body.innerHTML = '<pre>Streaming from peer filesystem...</pre>';
+    try {
+      const r = await fetch(rawUrl);
+      const txt = await r.text();
+      body.innerHTML = `<pre>${esc(txt)}</pre>`;
+    } catch(e) {
+      body.innerHTML = `<pre>Failed to stream asset: ${esc(e.message)}</pre>`;
+    }
+  }
+}
+
+async function revokeItem(cid, slug){
+  const reason = prompt(`Issue instant signed RevocationTombstone (410 ContentRevoked) for ce://ocean/f/${slug}? Enter reason:`, 'revoked by operator');
+  if(!reason) return;
+  try {
+    const r = await fetch('./api/ocean/revoke', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ cid, slug, reason, revoked_by: 'ui:operator' })
+    });
+    const d = await r.json();
+    if(d.ok){
+      await Promise.all([loadHealth(), loadAssets()]);
+    } else {
+      alert('Revoke failed: ' + (d.error || 'unknown'));
+    }
+  } catch(e) { alert('Revoke error: ' + e.message); }
+}
+
+document.getElementById('btnToggleShare').onclick = () => {
+  const p = document.getElementById('sharePanel');
+  p.style.display = p.style.display === 'none' ? 'block' : 'none';
+};
+document.getElementById('btnRefresh').onclick = () => { loadHealth(); loadAssets(); loadTranaProviders(); };
+document.getElementById('btnSyncTrana').onclick = async (ev) => {
+  const btn = ev.currentTarget;
+  btn.textContent = 'Syncing...';
+  try {
+    const r = await fetch('./api/ocean/trana-sync', { method: 'POST' });
+    const d = await r.json();
+    btn.textContent = d.remote_ok ? `Synced (${d.item_count})` : `Queued (${d.item_count})`;
+    setTimeout(() => { btn.textContent = 'Sync ce://trana'; }, 1800);
+    loadTranaProviders();
+  } catch(_) { btn.textContent = 'Sync ce://trana'; }
+};
+
+document.getElementById('btnSharePointer').onclick = async () => {
+  const local_fs_path = document.getElementById('spPath').value.trim();
+  if(!local_fs_path){ showToast('Enter a peer filesystem path to share (zero upload).', false); return; }
+  const payload = {
+    local_fs_path,
+    slug: document.getElementById('spSlug').value.trim(),
+    title: document.getElementById('spTitle').value.trim(),
+    kind: document.getElementById('spKind').value,
+    scope: document.getElementById('spScope').value,
+    origin_node: document.getElementById('spNode').value.trim() || 'peer-node',
+    tags: ['peer-fs']
+  };
+  try {
+    const r = await fetch('./api/ocean/share', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(payload)
+    });
+    const d = await r.json();
+    if(d.ok){
+      showToast(`Shared ZERO-UPLOAD pointer: ${d.ce_uri} (${d.cid}) via ${d.peer_trana_uri}`, true);
+      await Promise.all([loadHealth(), loadAssets()]);
+    } else {
+      showToast(`Denied (${d.error}): ${d.detail || ''}`, false);
+    }
+  } catch(e) { showToast('Share error: ' + e.message, false); }
+};
+
+const dz = document.getElementById('dropzone');
+const fi = document.getElementById('fileInput');
+dz.onclick = () => fi.click();
+dz.ondragover = e => { e.preventDefault(); dz.classList.add('over'); };
+dz.ondragleave = () => dz.classList.remove('over');
+dz.ondrop = e => {
+  e.preventDefault(); dz.classList.remove('over');
+  if(e.dataTransfer.files[0]){
+    state.droppedFile = e.dataTransfer.files[0];
+    document.getElementById('dropLabel').textContent = `Selected: ${state.droppedFile.name} (${fmtBytes(state.droppedFile.size)})`;
+  }
+};
+fi.onchange = () => {
+  if(fi.files[0]){
+    state.droppedFile = fi.files[0];
+    document.getElementById('dropLabel').textContent = `Selected: ${state.droppedFile.name} (${fmtBytes(state.droppedFile.size)})`;
+  }
+};
+
+document.getElementById('btnUploadFile').onclick = async () => {
+  const f = state.droppedFile;
+  if(!f){ showToast('Pick or drop a file first.', false); return; }
+  const qs = new URLSearchParams({
+    filename: f.name,
+    slug: document.getElementById('upSlug').value.trim(),
+    title: document.getElementById('upTitle').value.trim(),
+    kind: document.getElementById('upKind').value,
+    scope: document.getElementById('upScope').value
+  });
+  try {
+    const r = await fetch('./api/ocean/upload?' + qs.toString(), { method: 'POST', body: f });
+    const d = await r.json();
+    if(d.ok){
+      showToast(`Indexed ${d.ce_uri} (${d.cid})`, true);
+      state.droppedFile = null;
+      document.getElementById('dropLabel').textContent = 'Drop HTML, Markdown, MP4, PNG, JSON, or ZIP here (or click to pick)';
+      await Promise.all([loadHealth(), loadAssets()]);
+    } else {
+      showToast(`Blocked fail-closed (${d.error}): ${d.detail || ''}`, false);
+    }
+  } catch(e) { showToast('Upload error: ' + e.message, false); }
+};
+
+document.getElementById('filterTabs').onclick = (ev) => {
+  const btn = ev.target.closest('.tab');
+  if(!btn) return;
+  document.querySelectorAll('#filterTabs .tab').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  state.kind = btn.dataset.kind;
+  loadAssets();
+};
+let searchTimer = null;
+document.getElementById('searchInput').oninput = (ev) => {
+  state.q = ev.target.value;
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(loadAssets, 160);
+};
+document.getElementById('modalClose').onclick = () => {
+  document.getElementById('previewModal').classList.remove('open');
+  document.getElementById('modalBody').innerHTML = '';
+};
+document.getElementById('modalCopyCe').onclick = (ev) => {
+  if(state.modalAsset) copyText(state.modalAsset.ce_uri, ev.currentTarget);
+};
+document.getElementById('previewModal').onclick = (ev) => {
+  if(ev.target.id === 'previewModal') document.getElementById('modalClose').click();
+};
+
+loadHealth();
+loadAssets();
+loadTranaProviders();
+</script>
+</body>
+</html>

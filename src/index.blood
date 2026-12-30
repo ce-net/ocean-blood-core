@@ -1,0 +1,669 @@
+namespace ocean_core
+
+priv fn to_lower_ascii(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 65 && b <= 90 {
+            out.push_byte(b + 32)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+/// Fail-closed secret-path guard (matching ocean.register rules: NEVER index keys, .env, tokens, cookies, credentials).
+pub fn is_secret_path(path: str) -> bool {
+    let p = to_lower_ascii(path)
+    p.contains("/.env")
+        || p.ends_with(".env")
+        || p.ends_with(".pem")
+        || p.ends_with(".key")
+        || p.ends_with(".age")
+        || p.contains("id_rsa")
+        || p.contains("id_ed25519")
+        || p.contains("credential")
+        || p.contains("cookies")
+        || p.contains("/secrets/")
+        || p.contains("token.json")
+        || p.contains("telegram.env")
+        || p.contains("mail.env")
+}
+
+priv fn is_tok_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57)
+        || (b >= 65 && b <= 90)
+        || (b >= 97 && b <= 122)
+        || b == 95
+        || b == 45
+        || b == 43
+        || b == 47
+        || b == 61
+        || b == 46
+}
+
+/// Returns true if `body` contains `prefix` immediately followed by at least `min_tail` token bytes.
+priv fn has_secret_token(body: str, prefix: str, min_tail: u64) -> bool {
+    let blen = body.len()
+    let plen = prefix.len()
+    if plen == 0 || blen < plen + min_tail {
+        return false
+    }
+    let limit = blen - plen - min_tail
+    for i in 0..(limit + 1) {
+        let matched = for j in 0..plen {
+            if body.byte(i + j) != prefix.byte(j) {
+                break false
+            }
+        } else {
+            true
+        }
+        if matched {
+            let tail_ok = for k in 0..min_tail {
+                if !is_tok_byte(body.byte(i + plen + k)) {
+                    break false
+                }
+            } else {
+                true
+            }
+            if tail_ok {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Fail-closed content-body secret scanner complementing `is_secret_path` (P07-02).
+/// Detects real PEM private key blocks and live API/cloud/JWT tokens while avoiding doc/code mention false positives.
+pub fn contains_secret_content(body: str) -> bool {
+    body.contains("-----BEGIN RSA PRIVATE KEY-----\n")
+        || body.contains("-----BEGIN OPENSSH PRIVATE KEY-----\n")
+        || body.contains("-----BEGIN EC PRIVATE KEY-----\n")
+        || body.contains("-----BEGIN PRIVATE KEY-----\n")
+        || body.contains("-----BEGIN PGP PRIVATE KEY BLOCK-----\n")
+        || has_secret_token(body, "sk-proj-", 16)
+        || has_secret_token(body, "sk-ant-", 16)
+        || has_secret_token(body, "sk_live_", 12)
+        || has_secret_token(body, "ghp_", 16)
+        || has_secret_token(body, "gho_", 16)
+        || has_secret_token(body, "github_pat_", 16)
+        || has_secret_token(body, "xoxb-", 12)
+        || has_secret_token(body, "xoxp-", 12)
+        || has_secret_token(body, "AKIA", 16)
+        || has_secret_token(body, "AIzaSy", 16)
+        || has_secret_token(body, "Bearer eyJ", 16)
+}
+
+/// Deterministic lowercase 64-char hex BLAKE3-256 content-addressed CID (P07-01, Pure Blood std.hash.blake3).
+pub fn blake3_hex(input: str) -> str {
+    let raw = std.bytes.of_str(input)
+    let digest = std.hash.blake3(raw.view_of())
+    let hex = "0123456789abcdef"
+    let out = std.bytes.Bytes.with_capacity(64)
+    for i in 0..32 {
+        let b = digest[i].to_u64()
+        let hi = (b >> 4) & 15
+        let lo = b & 15
+        out.push_byte(hex.byte(hi))
+        out.push_byte(hex.byte(lo))
+    }
+    out.to_str() catch { std.Malformed { .. } => "0000000000000000000000000000000000000000000000000000000000000000" }
+}
+
+/// First 12 hex characters of a BLAKE3-256 digest for compact stable document IDs.
+pub fn blake3_short12(input: str) -> str {
+    let full = blake3_hex(input)
+    let out = std.bytes.Bytes.with_capacity(12)
+    let n = if full.len() < 12 { full.len() } else { 12 }
+    for i in 0..n {
+        out.push_byte(full.byte(i))
+    }
+    out.to_str() catch { std.Malformed { .. } => "000000000000" }
+}
+
+/// Legacy FNV-1a helper retained for backward compatibility; prefer `blake3_hex` for all new CIDs.
+pub fn fnv1a_hex(data: str) -> str {
+    let h: u64 = 14695981039346656037
+    for i in 0..data.len() {
+        let b = data.byte(i).to_u64()
+        h = h ^ b
+        h = mul_wrap(h, 1099511628211)
+    }
+    u64_to_hex12(h)
+}
+
+@overflow(wrap)
+priv fn mul_wrap(a: u64, b: u64) -> u64 {
+    a * b
+}
+
+priv fn u64_to_hex12(v: u64) -> str {
+    let digits = "0123456789abcdef"
+    let buf = std.bytes.Bytes.with_capacity(12)
+    let cur = v
+    for _ in 0..12 {
+        let nib = cur & 15
+        buf.push_byte(digits.byte(nib))
+        cur = cur >> 4
+    }
+    buf.to_str() catch { std.Malformed { .. } => "000000000000" }
+}
+
+/// Register or update a document in the unified Blood Ocean index.
+/// Automatically rejects secret paths and appends superseded hashes to the version ring.
+pub fn upsert_doc(
+    mut idx: OceanIndex,
+    grant: Option<OceanGrant>,
+    now_s: u64,
+    move entry: DocEntry,
+) -> bool fails { OceanError } {
+    authorize(grant, OceanRight.Index, entry.project, entry.device, now_s)?
+    if entry.path.is_empty() || entry.id.is_empty() {
+        fail .InvalidInput
+    }
+    if is_secret_path(entry.path) {
+        idx.rejected_secrets += 1
+        fail .SecretPathRejected
+    }
+
+    // Check if an entry with same (device, path) exists; if hash changed, keep old hash in versions ring
+    let found_pos: Option<u64> = .None
+    for i in 0..idx.docs.len() {
+        if idx.docs[i].device == entry.device && idx.docs[i].path == entry.path {
+            found_pos = .Some(i)
+            break
+        }
+    }
+    if found_pos is .Some(pos) {
+        let prev = idx.docs[pos].clone()
+        if prev.content_hash != entry.content_hash {
+            idx.versions.push(VersionEntry {
+                doc_id: prev.id,
+                project: prev.project,
+                device: prev.device,
+                path: prev.path,
+                content_hash: prev.content_hash,
+                first_seen_s: prev.seen_at_s,
+            })
+        }
+        match try idx.docs.replace(pos, move entry) {
+            .Ok(_) => {},
+            .Err(_) => {},
+        }
+        return true
+    }
+
+    idx.versions.push(VersionEntry {
+        doc_id: entry.id.clone(),
+        project: entry.project.clone(),
+        device: entry.device.clone(),
+        path: entry.path.clone(),
+        content_hash: entry.content_hash.clone(),
+        first_seen_s: entry.seen_at_s,
+    })
+    idx.docs.push(move entry)
+    true
+}
+
+priv fn split_terms(q: str) -> Vec<str> {
+    let low = to_lower_ascii(q.trim())
+    let out: Vec<str> = []
+    let cur = std.bytes.Bytes.new()
+    for i in 0..low.len() {
+        let b = low.byte(i)
+        let is_sep = b == 32 || b == 9 || b == 47 || b == 45 || b == 95 || b == 46
+        if is_sep {
+            if !cur.is_empty() {
+                if (try cur.to_str()) is .Ok(t) && !t.is_empty() {
+                    out.push(move t)
+                }
+                cur.clear()
+            }
+        } else {
+            cur.push_byte(b)
+        }
+    }
+    if !cur.is_empty() {
+        if (try cur.to_str()) is .Ok(t) && !t.is_empty() {
+            out.push(move t)
+        }
+    }
+    out
+}
+
+/// P07-04 wave 3: Extract up to 32 distinctive lowercased content-body terms (headings & identifiers)
+/// from an already secret-scanned text body, skipping HTML `<...>` markup tags and CSS/HTML boilerplate
+/// so Markdown/Blood docs outrank raw HTML dashboards on technical queries.
+pub fn extract_body_terms(body: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let n = body.len()
+    let scan_lim = if n > 8192 { 8192 } else { n }
+    let cur = std.bytes.Bytes.new()
+    let in_tag = false
+    for i in 0..scan_lim {
+        let b = body.byte(i)
+        if b == 60 {
+            in_tag = true
+            cur.clear()
+            continue
+        }
+        if b == 62 {
+            in_tag = false
+            cur.clear()
+            continue
+        }
+        if in_tag {
+            continue
+        }
+        let is_alnum = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+        if is_alnum {
+            let lb = if b >= 65 && b <= 90 { b + 32 } else { b }
+            if cur.len() < 32 {
+                cur.push_byte(lb)
+            }
+        } else {
+            if cur.len() >= 4 {
+                if (try cur.to_str()) is .Ok(tok) && !tok.is_empty() && !is_stopword(tok) && !out.contains(tok) {
+                    out.push(move tok)
+                    if out.len() >= 32 {
+                        return out
+                    }
+                }
+            }
+            cur.clear()
+        }
+    }
+    if cur.len() >= 4 && out.len() < 32 {
+        if (try cur.to_str()) is .Ok(tok) && !tok.is_empty() && !is_stopword(tok) && !out.contains(tok) {
+            out.push(move tok)
+        }
+    }
+    out
+}
+
+priv fn is_stopword(w: str) -> bool {
+    w == "this" || w == "that" || w == "with" || w == "from" || w == "have"
+        || w == "will" || w == "your" || w == "when" || w == "then" || w == "into"
+        || w == "only" || w == "each" || w == "also" || w == "more" || w == "some"
+        || w == "true" || w == "false" || w == "null" || w == "none" || w == "https"
+        || w == "http" || w == "home" || w == "file" || w == "line" || w == "text"
+        || w == "root" || w == "rgba" || w == "sans" || w == "serif" || w == "color"
+        || w == "font" || w == "size" || w == "margin" || w == "padding" || w == "border"
+        || w == "width" || w == "height" || w == "display" || w == "flex" || w == "grid"
+        || w == "background" || w == "solid" || w == "auto" || w == "align" || w == "items"
+        || w == "radius" || w == "overflow" || w == "position" || w == "cursor"
+}
+
+priv fn doc_matches_term(doc: DocEntry, term: str) -> bool {
+    if to_lower_ascii(doc.title).contains(term) { return true }
+    if to_lower_ascii(doc.path).contains(term) { return true }
+    if to_lower_ascii(doc.project).contains(term) { return true }
+    for tag in doc.tags {
+        if to_lower_ascii(tag).contains(term) { return true }
+    }
+    for bt in doc.body_terms {
+        if bt.contains(term) { return true }
+    }
+    false
+}
+
+/// P07-04 wave 2: IDF-weighted BM25-lite scoring across title, path, project, tags, and extracted body_terms.
+pub fn score_doc_idf(doc: DocEntry, terms: Vec<str>, idfs: Vec<u64>) -> u64 {
+    if terms.is_empty() {
+        return 1
+    }
+    let p_low = to_lower_ascii(doc.path)
+    let t_low = to_lower_ascii(doc.title)
+    let pr_low = to_lower_ascii(doc.project)
+    let score: u64 = 0
+    let matched: u64 = 0
+    for idx_t in 0..terms.len() {
+        let term = terms[idx_t].clone()
+        let w = if idx_t < idfs.len() { idfs[idx_t] } else { 10 }
+        let tf_w: u64 = 0
+        if t_low.contains(term) {
+            tf_w += 6
+        }
+        if p_low.contains(term) {
+            tf_w += 3
+        }
+        if pr_low.contains(term) {
+            tf_w += 4
+        }
+        for tag in doc.tags {
+            if to_lower_ascii(tag).contains(term) {
+                tf_w += 2
+                break
+            }
+        }
+        for bt in doc.body_terms {
+            if bt == term {
+                tf_w += 5
+                break
+            } else if bt.contains(term) {
+                tf_w += 3
+                break
+            }
+        }
+        if tf_w > 0 {
+            matched += 1
+            score += tf_w * w
+        }
+    }
+    if matched == 0 {
+        return 0
+    }
+    // Quadratic coverage multiplier so docs matching more query terms strongly outrank 1-term hits
+    score * matched
+}
+
+/// Backward-compatible wrapper using uniform IDF weights.
+priv fn score_doc(doc: DocEntry, terms: Vec<str>) -> u64 {
+    let idfs: Vec<u64> = []
+    for _ in 0..terms.len() {
+        idfs.push(10)
+    }
+    score_doc_idf(doc, terms, idfs)
+}
+
+/// P07-04 wave 1: drop sub-3-char noise terms (stopwords like "the", "of", "is") from scoring;
+/// if nothing survives, the original terms are kept so tiny legitimate queries still work.
+pub fn rank_terms(q: str) -> Vec<str> {
+    let raw = split_terms(q)
+    let kept: Vec<str> = []
+    for term in raw.clone() {
+        if term.len() >= 3 {
+            kept.push(term.clone())
+        }
+    }
+    if kept.is_empty() {
+        return raw
+    }
+    kept
+}
+
+/// P07-15: Deterministic CE-SCOPE-20 visibility classification per project.
+pub fn project_visibility(project: str) -> str {
+    let p = to_lower_ascii(project)
+    if p == "fortnox" || p == "accounting" {
+        return "OwnerPrivate"
+    }
+    if p.starts_with("client-") || p.starts_with("restricted-") {
+        return "ClientRestricted"
+    }
+    "OrgInternal"
+}
+
+/// P07-15: Fail-closed CE-SCOPE-20 visibility & scope filter applied to every Ocean query and read.
+/// Non-Admin grants without an explicit project allow-list cannot see ClientRestricted or OwnerPrivate docs.
+pub fn grant_allows_doc(g: OceanGrant, d: DocEntry) -> bool {
+    if !g.projects.is_empty() && !g.projects.contains(d.project) {
+        return false
+    }
+    if !g.devices.is_empty() && !g.devices.contains(d.device) {
+        return false
+    }
+    if has_right(g, OceanRight.Admin) {
+        return true
+    }
+    let vis = project_visibility(d.project)
+    if vis == "ClientRestricted" || vis == "OwnerPrivate" {
+        return g.projects.contains(d.project)
+    }
+    true
+}
+
+/// P07-09 + P07-15: Capability-gated lookup of a single indexed document by ID for untrusted-data retrieval.
+pub fn get_doc_entry(
+    idx: OceanIndex,
+    grant: Option<OceanGrant>,
+    doc_id: str,
+    now_s: u64,
+) -> DocEntry fails { OceanError } {
+    authorize(grant, OceanRight.Read, "", "", now_s)?
+    let .Some(g) = grant else {
+        fail .MissingGrant
+    }
+    for d in idx.docs {
+        if d.id == doc_id {
+            if !grant_allows_doc(g, d) {
+                fail .InsufficientRight
+            }
+            return d.clone()
+        }
+    }
+    fail .NotFound
+}
+
+/// Ranked full-text BM25/IDF search across all indexed Ocean documents, Fortnox records, Agent-Results, and repos.
+pub fn search_docs(
+    idx: OceanIndex,
+    grant: Option<OceanGrant>,
+    req: SearchReq,
+    now_s: u64,
+) -> SearchResp fails { OceanError } {
+    authorize(grant, OceanRight.Search, req.project, req.device, now_s)?
+    let .Some(g) = grant else {
+        fail .MissingGrant
+    }
+    let terms = rank_terms(req.query)
+    let visible: Vec<DocEntry> = []
+    for d in idx.docs {
+        if !grant_allows_doc(g, d) {
+            continue
+        }
+        if !req.project.is_empty() && d.project != req.project {
+            continue
+        }
+        if !req.device.is_empty() && d.device != req.device {
+            continue
+        }
+        visible.push(d.clone())
+    }
+    // Compute per-term document frequency and integer IDF weights (rare terms get up to 100x weight)
+    let idfs: Vec<u64> = []
+    let n_vis = visible.len()
+    for term in terms {
+        let df: u64 = 0
+        for d in visible {
+            if doc_matches_term(d, term) {
+                df += 1
+            }
+        }
+        let raw_idf = 1 + (n_vis * 10) / (df + 1)
+        let clamped = if raw_idf > 100 { 100 } else { raw_idf }
+        idfs.push(clamped)
+    }
+    let lim: u64 = if req.limit > 0 { req.limit } else { 50 }
+    let top: Vec<SearchHit> = []
+    let total: u64 = 0
+    for d in visible {
+        let s = score_doc_idf(d, terms, idfs)
+        if s > 0 {
+            total += 1
+            // Maintain sorted top-K in O(N * K) instead of O(N^2)
+            let cur_len = top.len()
+            if cur_len < lim || s > top[cur_len - 1].score {
+                let hit = SearchHit { score: s, entry: d.clone() }
+                if cur_len < lim {
+                    top.push(move hit)
+                } else {
+                    match try top.replace(cur_len - 1, move hit) {
+                        .Ok(_) => {},
+                        .Err(_) => {},
+                    }
+                }
+                let j = top.len() - 1
+                while j > 0 && top[j].score > top[j - 1].score {
+                    let cur = top[j].clone()
+                    let prev = top[j - 1].clone()
+                    match try top.replace(j, move prev) {
+                        .Ok(_) => {},
+                        .Err(_) => {},
+                    }
+                    match try top.replace(j - 1, move cur) {
+                        .Ok(_) => {},
+                        .Err(_) => {},
+                    }
+                    j -= 1
+                }
+            }
+        }
+    }
+    SearchResp {
+        total: total,
+        hits: top,
+    }
+}
+
+pub fn counts_op(
+    idx: OceanIndex,
+    grant: Option<OceanGrant>,
+    now_s: u64,
+) -> CountsResp fails { OceanError } {
+    authorize(grant, OceanRight.Search, "", "", now_s)?
+    let projects: Vec<str> = []
+    let devices: Vec<str> = []
+    for d in idx.docs {
+        if !projects.contains(d.project) {
+            projects.push(d.project.clone())
+        }
+        if !devices.contains(d.device) {
+            devices.push(d.device.clone())
+        }
+    }
+    CountsResp {
+        total_docs: idx.docs.len(),
+        total_versions: idx.versions.len(),
+        rejected_secrets: idx.rejected_secrets,
+        projects: projects.len(),
+        devices: devices.len(),
+    }
+}
+
+/// Strip the leading `/<root>/<user>/` home prefix (3rd slash) to produce a host-independent relative path key,
+/// falling back to the last two segments if fewer than 3 slashes exist.
+priv fn logical_doc_key(path: str) -> str {
+    let n = path.len()
+    if n == 0 {
+        return ""
+    }
+    let start: u64 = 0
+    if path.byte(0) == 47 {
+        let slashes: u64 = 0
+        for i in 0..n {
+            if path.byte(i) == 47 {
+                slashes += 1
+                if slashes == 3 {
+                    start = i + 1
+                    break
+                }
+            }
+        }
+    }
+    let out = std.bytes.Bytes.with_capacity(n - start)
+    for k in start..n {
+        out.push_byte(path.byte(k))
+    }
+    out.to_str() catch { std.Malformed { .. } => path.clone() }
+}
+
+/// P07-07: Conflict-preserving multi-device fork detector.
+/// Scans all caller-visible docs; when two devices hold diverging CIDs for the same logical (project, parent/file)
+/// document, preserves both versions and emits a ConflictFork badge with conflict=true.
+pub fn detect_forks(
+    idx: OceanIndex,
+    grant: Option<OceanGrant>,
+    now_s: u64,
+) -> ForksResp fails { OceanError } {
+    authorize(grant, OceanRight.Search, "", "", now_s)?
+    let .Some(g) = grant else {
+        fail .MissingGrant
+    }
+    let visible: Vec<DocEntry> = []
+    let proj_first_dev: Vec<str> = []
+    let multi_projs: Vec<str> = []
+    for d in idx.docs {
+        if !grant_allows_doc(g, d) {
+            continue
+        }
+        visible.push(d.clone())
+        let tag = "${d.project}|${d.device}"
+        if !proj_first_dev.contains(tag) {
+            proj_first_dev.push(tag)
+        }
+    }
+    // Collect only projects present on >= 2 distinct devices to keep fork scan O(k^2) sub-10ms
+    for i in 0..proj_first_dev.len() {
+        let a_tag = proj_first_dev[i].clone()
+        for j in (i + 1)..proj_first_dev.len() {
+            let b_tag = proj_first_dev[j].clone()
+            let k = 0
+            let same_proj = true
+            while k < a_tag.len() && k < b_tag.len() {
+                let ba = a_tag.byte(k)
+                let bb = b_tag.byte(k)
+                if ba == 124 && bb == 124 {
+                    break
+                }
+                if ba != bb {
+                    same_proj = false
+                    break
+                }
+                k += 1
+            }
+            if same_proj && k < a_tag.len() && a_tag.byte(k) == 124 && k < b_tag.len() && b_tag.byte(k) == 124 {
+                let pbuf = std.bytes.Bytes.with_capacity(k)
+                for p_i in 0..k {
+                    pbuf.push_byte(a_tag.byte(p_i))
+                }
+                if (try pbuf.to_str()) is .Ok(pname) && !pname.is_empty() && !multi_projs.contains(pname) {
+                    multi_projs.push(move pname)
+                }
+            }
+        }
+    }
+    let cand: Vec<DocEntry> = []
+    for d in visible {
+        if multi_projs.contains(d.project) {
+            cand.push(d.clone())
+        }
+    }
+    let forks: Vec<ConflictFork> = []
+    let seen_keys: Vec<str> = []
+    let n = cand.len()
+    for i in 0..n {
+        let a = cand[i].clone()
+        let a_rel = logical_doc_key(a.path)
+        for j in (i + 1)..n {
+            let b = cand[j].clone()
+            if a.project == b.project && a.device != b.device && a.content_hash != b.content_hash {
+                let b_rel = logical_doc_key(b.path)
+                if a_rel == b_rel {
+                    let k = "${a.project}|${a_rel}|${a.device}|${b.device}"
+                    if !seen_keys.contains(k) {
+                        seen_keys.push(k)
+                        forks.push(ConflictFork {
+                            conflict: true,
+                            project: a.project.clone(),
+                            title: a_rel.clone(),
+                            device_a: a.device.clone(),
+                            cid_a: a.content_hash.clone(),
+                            path_a: a.path.clone(),
+                            device_b: b.device.clone(),
+                            cid_b: b.content_hash.clone(),
+                            path_b: b.path.clone(),
+                        })
+                    }
+                }
+            }
+        }
+    }
+    ForksResp {
+        ok: true,
+        total_forks: forks.len(),
+        forks: forks,
+    }
+}

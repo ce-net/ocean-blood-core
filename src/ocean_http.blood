@@ -1,0 +1,1070 @@
+namespace ocean_core
+
+pub const OCEAN_HTTP_WORKERS: u64 = 16
+
+pub struct OceanServerConfig {
+    pub host_node_did: str,
+    pub data_dir: str,
+    pub state_path: str,
+    pub web_dir: str,
+    pub trana_register_url: str,
+    pub trana_catalog_url: str,
+    pub trana_grant_id: str,
+}
+
+pub fn clone_server_config(cfg: OceanServerConfig) -> OceanServerConfig {
+    OceanServerConfig {
+        host_node_did: cfg.host_node_did.clone(),
+        data_dir: cfg.data_dir.clone(),
+        state_path: cfg.state_path.clone(),
+        web_dir: cfg.web_dir.clone(),
+        trana_register_url: cfg.trana_register_url.clone(),
+        trana_catalog_url: cfg.trana_catalog_url.clone(),
+        trana_grant_id: cfg.trana_grant_id.clone(),
+    }
+}
+
+pub struct OceanHttpBox {
+    pub state: OceanAggregatorState,
+}
+
+pub struct ParsedHttpRequest {
+    pub method: str,
+    pub raw_target: str,
+    pub path: str,
+    pub query: str,
+    pub content_type: str,
+    pub range_hdr: str,
+    pub grant_hdr: str,
+    pub actor_hdr: str,
+    pub body_bytes: Vec<u8>,
+}
+
+@derive(std.Json)
+pub struct JsonSharePayload {
+    @std.Json(default)
+    pub slug: str,
+    @std.Json(default)
+    pub title: str,
+    @std.Json(default)
+    pub local_fs_path: str,
+    @std.Json(default)
+    pub origin_node: str,
+    @std.Json(default)
+    pub host_node_did: str,
+    @std.Json(default)
+    pub kind: str,
+    @std.Json(default)
+    pub scope: str,
+    @std.Json(default)
+    pub blake3_hex: str,
+    @std.Json(default)
+    pub size_bytes: u64,
+    @std.Json(default)
+    pub owner_did: str,
+    @std.Json(default)
+    pub peer_trana_uri: str,
+    @std.Json(default)
+    pub tags: Vec<str>,
+    @std.Json(default)
+    pub body_sample: str,
+}
+
+@derive(std.Json)
+pub struct JsonUploadPayload {
+    @std.Json(default)
+    pub slug: str,
+    @std.Json(default)
+    pub title: str,
+    @std.Json(default)
+    pub filename: str,
+    @std.Json(default)
+    pub kind: str,
+    @std.Json(default)
+    pub scope: str,
+    @std.Json(default)
+    pub body: str,
+    @std.Json(default)
+    pub tags: Vec<str>,
+    @std.Json(default)
+    pub uploaded_by: str,
+}
+
+@derive(std.Json)
+pub struct AggErrorJson {
+    pub ok: bool,
+    pub error: str,
+    pub detail: str,
+    @std.Json(omit_empty)
+    pub approve_uri: str,
+}
+
+@derive(std.Json)
+pub struct RevokedErrorJson {
+    pub ok: bool,
+    pub status: u64,
+    pub error: str,
+    pub cid: str,
+    pub slug: str,
+    pub tombstone_id: str,
+    pub reason: str,
+    pub revoked_at_s: u64,
+}
+
+@derive(std.Json)
+pub struct TranaSyncResp {
+    pub ok: bool,
+    pub synced_to: str,
+    pub ce_uri: str,
+    pub item_count: u64,
+    pub remote_ok: bool,
+    pub sync_count: u64,
+}
+
+pub fn now_epoch_s() -> u64 needs { std.sys.Clock } {
+    let ts = std.sys.Clock.wall()
+    if ts.ns <= 0 {
+        return 1798593600
+    }
+    (ts.ns / 1000000000).to_u64()
+}
+
+pub fn load_aggregator_state(path: str, host_node_did: str) -> OceanAggregatorState needs { std.sys.Fs } {
+    let has = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+    if !has {
+        return empty_aggregator_state(host_node_did)
+    }
+    let raw = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => return empty_aggregator_state(host_node_did),
+        std.Malformed { .. } => return empty_aggregator_state(host_node_did),
+    }
+    std.json.decode<OceanAggregatorState>(raw) catch {
+        std.json.Bad { .. } => empty_aggregator_state(host_node_did),
+    }
+}
+
+pub fn save_aggregator_state(path: str, st: OceanAggregatorState) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = std.path.parent(path) catch { NotFound { .. } => "." }
+    std.sys.Fs.make_dir_all(dir)?
+    let body = std.json.encode(st)
+    std.sys.write_text(path, body)?
+}
+
+pub fn write_blob_bytes(data_dir: str, blake3_hex: str, payload: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let blobs_dir = std.path.join(data_dir, "blobs")
+    std.sys.Fs.make_dir_all(blobs_dir)?
+    let blob_path = std.path.join(blobs_dir, "$blake3_hex.bin")
+    std.sys.Fs.write(blob_path, payload)?
+}
+
+priv fn hex_nibble(b: u8) -> Option<u8> {
+    if b >= 48 && b <= 57 { return .Some(b - 48) }
+    if b >= 65 && b <= 70 { return .Some(b - 55) }
+    if b >= 97 && b <= 102 { return .Some(b - 87) }
+    .None
+}
+
+pub fn url_decode_param(s: str, plus_as_space: bool) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let n = s.len()
+    loop (i: u64 = 0) {
+        if i >= n { break }
+        let b = s.byte(i)
+        if plus_as_space && b == 43 {
+            out.push_byte(32)
+            continue(i + 1)
+        }
+        if b == 37 && i + 2 < n {
+            let hi = hex_nibble(s.byte(i + 1))
+            let lo = hex_nibble(s.byte(i + 2))
+            if hi is .Some(h) && lo is .Some(l) {
+                out.push_byte((h * 16) + l)
+                continue(i + 3)
+            }
+        }
+        out.push_byte(b)
+        continue(i + 1)
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+pub fn query_param(query: str, key: str) -> str {
+    if query.is_empty() {
+        return ""
+    }
+    for part in query.split("&") {
+        if part.is_empty() {
+            continue
+        }
+        let eq = part.find("=") catch { NotFound { .. } => 999999 }
+        if eq == 999999 {
+            if part == key {
+                return "1"
+            }
+            continue
+        }
+        let k = part[0..eq]
+        if k == key {
+            if eq + 1 < part.len() {
+                return url_decode_param(part[(eq + 1)..part.len()].clone(), true)
+            }
+            return ""
+        }
+    }
+    ""
+}
+
+priv fn find_header_end_bytes(data: [u8]) -> Option<u64> {
+    let n = data.len()
+    if n < 4 {
+        return .None
+    }
+    for i in 0..(n - 3) {
+        if data[i] == 13 && data[i + 1] == 10 && data[i + 2] == 13 && data[i + 3] == 10 {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn extract_hdr_value(hdr_text: str, target_lower: str) -> str {
+    for line in hdr_text.lines() {
+        let colon = line.find(":") catch { NotFound { .. } => continue }
+        let name = ascii_lower_str(line[0..colon].clone()).trim()
+        if name == target_lower {
+            if colon + 1 < line.len() {
+                return line[(colon + 1)..line.len()].trim()
+            }
+            return ""
+        }
+    }
+    ""
+}
+
+pub fn parse_http_header_block(hdr_text: str, move body_bytes: Vec<u8>) -> Option<ParsedHttpRequest> {
+    let lines = hdr_text.lines()
+    if lines.is_empty() {
+        return .None
+    }
+    let parts = lines[0].trim().split(" ")
+    if parts.len() < 2 {
+        return .None
+    }
+    let method = parts[0].trim()
+    let raw_target = parts[1].trim()
+    let q_pos = raw_target.find("?") catch { NotFound { .. } => 999999 }
+    let path = if q_pos == 999999 {
+        raw_target.clone()
+    } else {
+        raw_target[0..q_pos].clone()
+    }
+    let query = if q_pos == 999999 || q_pos + 1 >= raw_target.len() {
+        ""
+    } else {
+        raw_target[(q_pos + 1)..raw_target.len()].clone()
+    }
+    .Some(ParsedHttpRequest {
+        method: move method,
+        raw_target: move raw_target,
+        path: move path,
+        query: move query,
+        content_type: extract_hdr_value(hdr_text, "content-type"),
+        range_hdr: extract_hdr_value(hdr_text, "range"),
+        grant_hdr: extract_hdr_value(hdr_text, "x-ocean-grant"),
+        actor_hdr: extract_hdr_value(hdr_text, "x-ocean-actor"),
+        body_bytes: move body_bytes,
+    })
+}
+
+pub fn build_http_wire(
+    status: str,
+    content_type: str,
+    body: [u8],
+    extra_headers: str,
+    head_only: bool,
+) -> std.bytes.Bytes {
+    let blen = body.len()
+    let cap = 420 + extra_headers.len() + (if head_only { 0 } else { blen })
+    let out = std.bytes.Bytes.with_capacity(cap)
+    out.push_str("HTTP/1.1 ")
+    out.push_str(status)
+    out.push_str("\r\nContent-Type: ")
+    out.push_str(content_type)
+    out.push_str("\r\nContent-Length: ")
+    out.push_u64(blen)
+    out.push_str("\r\nX-CE-Cell: cell:ce.ocean@2.0.0\r\nX-CE-Engine: pure-blood-0.0.26\r\nX-CE-License: MIT\r\nX-Content-Type-Options: nosniff\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, HEAD, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, X-Ocean-Grant, X-Ocean-Actor, Range\r\n")
+    if !extra_headers.is_empty() {
+        out.push_str(extra_headers)
+    }
+    out.push_str("Connection: close\r\n\r\n")
+    if !head_only && blen > 0 {
+        out.push_bytes(body)
+    }
+    out
+}
+
+pub fn build_json_resp(status: str, json_str: str, head_only: bool) -> std.bytes.Bytes {
+    let raw = std.bytes.of_str(json_str)
+    build_http_wire(status, "application/json; charset=utf-8", raw.view_of(), "Cache-Control: no-store\r\n", head_only)
+}
+
+pub fn build_agg_err_resp(e: AggregatorError, detail: str, head_only: bool) -> std.bytes.Bytes {
+    let status = match e {
+        .MissingGrant => "401 Unauthorized",
+        .ExpiredGrant => "403 Forbidden",
+        .InsufficientRight => "403 Forbidden",
+        .SecretRejected => "400 Bad Request",
+        .PathTraversal => "403 Forbidden",
+        .LoopbackForbidden => "400 Bad Request",
+        .InvalidSlug => "400 Bad Request",
+        .InvalidInput => "400 Bad Request",
+        .ContentRevoked => "410 Gone",
+        .PasskeyRequired => "403 Forbidden",
+        .NotFound => "404 Not Found",
+        .PayloadTooLarge => "413 Payload Too Large",
+    }
+    let approve = if e == AggregatorError.PasskeyRequired { "ce://approve" } else { "" }
+    let body = std.json.encode(AggErrorJson {
+        ok: false,
+        error: agg_err_name(e),
+        detail: detail.clone(),
+        approve_uri: approve,
+    })
+    build_json_resp(status, body, head_only)
+}
+
+/// Parse an HTTP `Range: bytes=start-end` header against `total` size.
+pub fn parse_byte_range(range_hdr: str, total: u64) -> Option<(u64, u64)> {
+    if total == 0 || !range_hdr.starts_with("bytes=") {
+        return .None
+    }
+    let spec = range_hdr.replace("bytes=", "").trim()
+    let dash = spec.find("-") catch { NotFound { .. } => return .None }
+    let start_s = spec[0..dash].trim()
+    let end_s = if dash + 1 < spec.len() { spec[(dash + 1)..spec.len()].trim() } else { "" }
+    if start_s.is_empty() {
+        return .None
+    }
+    let start = std.num.parse_u64(start_s) catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow { .. } => return .None,
+    }
+    if start >= total {
+        return .None
+    }
+    let max_chunk: u64 = 2097152
+    let req_end: u64 = if end_s.is_empty() {
+        let capped = start + max_chunk - 1
+        if capped >= total { total - 1 } else { capped }
+    } else {
+        let parsed = std.num.parse_u64(end_s) catch {
+            std.Malformed { .. } => total - 1,
+            std.Overflow { .. } => total - 1,
+        }
+        if parsed >= total { total - 1 } else { parsed }
+    }
+    if req_end < start {
+        return .None
+    }
+    .Some((start, req_end))
+}
+
+/// Stream a file directly from the owner's peer filesystem (zero-upload!) or cached fallback with HTTP 206 Range support.
+priv fn serve_asset_stream(
+    cfg: OceanServerConfig,
+    asset: OceanAsset,
+    range_hdr: str,
+    head_only: bool,
+) -> std.bytes.Bytes needs { std.sys.Fs } {
+    let target_file = ""
+    if asset.delivery_mode == "PeerFilesystemDirect" && !asset.peer_fs_path.is_empty() {
+        if !is_safe_peer_fs_path(asset.peer_fs_path) {
+            return build_agg_err_resp(AggregatorError.SecretRejected, "peer filesystem path blocked fail-closed", head_only)
+        }
+        target_file = asset.peer_fs_path.clone()
+    } else {
+        if has_path_traversal(asset.blob_rel_path) || asset.blob_rel_path.is_empty() {
+            return build_agg_err_resp(AggregatorError.PathTraversal, "invalid asset storage path", head_only)
+        }
+        target_file = std.path.join(cfg.data_dir, asset.blob_rel_path)
+    }
+
+    let common_extra = "Accept-Ranges: bytes\r\nX-Ocean-CID: ${asset.cid}\r\nX-Ocean-Delivery: ${asset.delivery_mode}\r\nX-Ocean-Origin: ${asset.origin_node}\r\nX-Ocean-Cap: ${asset.required_cap}\r\nX-CE-URI: ${asset.ce_uri}\r\nX-Ocean-Scope: ${scope_str(asset.scope)}\r\nCache-Control: public, max-age=60\r\n"
+
+    if head_only {
+        let fd = std.sys.Fs.open(target_file, std.sys.OpenHow.Read) catch {
+            std.sys.IoError { .. } => return build_agg_err_resp(AggregatorError.NotFound, "peer file unavailable", true),
+        }
+        let total = std.sys.Fs.size(fd) catch { std.sys.IoError { .. } => 0 }
+        match try std.sys.Fs.close(move fd) { .Ok(()) => {}, .Err(_) => {} }
+        let hdr = std.bytes.Bytes.with_capacity(560)
+        hdr.push_str("HTTP/1.1 200 OK\r\nContent-Type: ")
+        hdr.push_str(asset.mime_type)
+        hdr.push_str("\r\nContent-Length: ")
+        hdr.push_u64(total)
+        hdr.push_str("\r\nX-CE-Cell: cell:ce.ocean@2.0.0\r\nX-CE-Engine: pure-blood-0.0.26\r\nX-CE-License: MIT\r\n")
+        hdr.push_str(common_extra)
+        hdr.push_str("Connection: close\r\n\r\n")
+        return hdr
+    }
+
+    if range_hdr.starts_with("bytes=") {
+        let fd = std.sys.Fs.open(target_file, std.sys.OpenHow.Read) catch {
+            std.sys.IoError { .. } => return build_agg_err_resp(AggregatorError.NotFound, "peer file unavailable", false),
+        }
+        let total = std.sys.Fs.size(fd) catch { std.sys.IoError { .. } => 0 }
+        let range_opt = parse_byte_range(range_hdr, total)
+        let .Some((start, req_end)) = range_opt else {
+            match try std.sys.Fs.close(move fd) { .Ok(()) => {}, .Err(_) => {} }
+            let empty_v: Vec<u8> = []
+            return build_http_wire(
+                "416 Range Not Satisfiable",
+                "text/plain; charset=utf-8",
+                empty_v.view_of(),
+                "Content-Range: bytes */$total\r\n",
+                false,
+            )
+        }
+        let chunk_len = (req_end - start) + 1
+        let chunk = std.bytes.Bytes.with_capacity(chunk_len)
+        let offset = start
+        let remaining = chunk_len
+        while remaining > 0 {
+            let n = std.sys.Fs.read_at(fd, offset, remaining, mut chunk) catch {
+                std.sys.IoError { .. } => 0,
+            }
+            if n == 0 {
+                break
+            }
+            offset += n
+            remaining -= n
+        }
+        match try std.sys.Fs.close(move fd) { .Ok(()) => {}, .Err(_) => {} }
+        let actual_end = if chunk.len() == 0 { start } else { start + chunk.len() - 1 }
+        let range_extra = "${common_extra}Content-Range: bytes $start-$actual_end/$total\r\n"
+        return build_http_wire("206 Partial Content", asset.mime_type, chunk.view_of(), range_extra, false)
+    }
+
+    let raw = std.sys.Fs.read(target_file) catch {
+        std.sys.IoError { .. } => return build_agg_err_resp(AggregatorError.NotFound, "peer file unavailable", false),
+    }
+    build_http_wire("200 OK", asset.mime_type, raw.view_of(), common_extra, false)
+}
+
+priv fn default_mesh_grant(hdr_grant: str, actor_hdr: str) -> OceanGrant {
+    let gid = if hdr_grant.is_empty() { "g-mesh-pqc" } else { hdr_grant.clone() }
+    let subj = if actor_hdr.is_empty() { "mesh:operator" } else { actor_hdr.clone() }
+    OceanGrant {
+        grant_id: move gid,
+        subject: move subj,
+        rights: [OceanRight.Admin],
+        projects: [],
+        devices: [],
+        expires_at_s: 0,
+        revoked: false,
+    }
+}
+
+priv fn notify_trana_backend(cfg: OceanServerConfig, active_count: u64) -> bool needs { std.sys.Process } {
+    if cfg.trana_register_url.is_empty() {
+        return false
+    }
+    let payload = "{\"ce_uri\":\"ce://ocean\",\"title\":\"CE-Net Ocean Zero-Upload Peer-Filesystem Viewer & Aggregator\",\"kind\":\"aggregator\",\"owner\":\"org:ce-net\",\"catalog_path\":\"/api/trana/catalog\",\"item_count\":$active_count}"
+    let grant_hdr = "X-Trana-Grant: ${cfg.trana_grant_id}"
+    let cmd = std.sys.command("curl")
+    cmd.args = [
+        "-fsS",
+        "-m",
+        "3",
+        "-X",
+        "POST",
+        "-H",
+        "Content-Type: application/json",
+        "-H",
+        move grant_hdr,
+        "--data-raw",
+        move payload,
+        cfg.trana_register_url.clone(),
+    ]
+    cmd.timeout_ns = 3000000000
+    let res: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    res.is_some()
+}
+
+priv fn fetch_trana_providers_json(cfg: OceanServerConfig) -> str needs { std.sys.Process } {
+    if cfg.trana_catalog_url.is_empty() {
+        return "{\"ok\":true,\"protocol\":\"TRANA-CAP-CONTENT-1.0\",\"source\":\"ce://trana\",\"total_providers\":0,\"providers\":[]}"
+    }
+    let cmd = std.sys.command("curl")
+    cmd.args = ["-fsS", "-m", "3", cfg.trana_catalog_url.clone()]
+    cmd.timeout_ns = 3000000000
+    let res: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    match res {
+        .Some(out) => {
+            let txt = out.stdout.trim()
+            if txt.starts_with("{") {
+                txt
+            } else {
+                "{\"ok\":true,\"protocol\":\"TRANA-CAP-CONTENT-1.0\",\"source\":\"ce://trana\",\"total_providers\":0,\"providers\":[]}"
+            }
+        },
+        .None => "{\"ok\":true,\"protocol\":\"TRANA-CAP-CONTENT-1.0\",\"source\":\"ce://trana\",\"total_providers\":0,\"providers\":[]}",
+    }
+}
+
+priv fn serve_ui_index(cfg: OceanServerConfig, head_only: bool) -> std.bytes.Bytes needs { std.sys.Fs } {
+    let ui_path = std.path.join(cfg.web_dir, "index.html")
+    let raw = std.sys.Fs.read(ui_path) catch {
+        std.sys.IoError { .. } => {
+            let fallback = "<!doctype html><html><head><meta charset=\"utf-8\"><title>ce://ocean</title></head><body style=\"background:#070a0f;color:#e2e8f0;font-family:monospace;padding:32px\"><h1>ce://ocean</h1><p>Pure Blood 0.0.26 Peer-Filesystem Viewer over ce://trana.</p></body></html>"
+            let fb = std.bytes.of_str(fallback)
+            return build_http_wire("200 OK", "text/html; charset=utf-8", fb.view_of(), "Cache-Control: no-cache\r\n", head_only)
+        }
+    }
+    build_http_wire("200 OK", "text/html; charset=utf-8", raw.view_of(), "Cache-Control: no-cache\r\n", head_only)
+}
+
+priv fn parse_csv_tags(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if raw.trim().is_empty() {
+        return out
+    }
+    for part in raw.split(",") {
+        let t = part.trim()
+        if !t.is_empty() {
+            out.push(move t)
+        }
+    }
+    out
+}
+
+/// Inspect a local file directly in-place on this peer node (computes BLAKE3-256 + byte length + text sample, ZERO copying).
+priv fn inspect_local_peer_file(fs_path: str, kind: AssetKind) -> Option<(str, u64, str)> needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read(fs_path) catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    let sz = raw.len()
+    if sz == 0 {
+        return .None
+    }
+    let b3 = blake3_bytes_hex(raw.view_of())
+    let sample = match kind {
+        .VideoMedia => "",
+        .BrandImage => "",
+        .BinaryAsset => "",
+        _ => {
+            let scan_len = if sz > 65536 { 65536 } else { sz }
+            let sb = std.bytes.Bytes.with_capacity(scan_len)
+            for i in 0..scan_len {
+                sb.push_byte(raw[i])
+            }
+            let dec: Option<str> = try sb.to_str()
+            dec ?? ""
+        },
+    }
+    .Some((move b3, sz, move sample))
+}
+
+priv fn dispatch_http_request(
+    req: ParsedHttpRequest,
+    shared: std.sync.Shared<std.sync.Mutex<OceanHttpBox>>,
+    cfg: OceanServerConfig,
+) -> std.bytes.Bytes needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let head_only = req.method == "HEAD"
+    if req.method == "OPTIONS" {
+        let empty_v: Vec<u8> = []
+        return build_http_wire("204 No Content", "text/plain; charset=utf-8", empty_v.view_of(), "", true)
+    }
+
+    if has_path_traversal(req.path) {
+        return build_agg_err_resp(AggregatorError.PathTraversal, "path traversal denied", head_only)
+    }
+
+    let now_s = now_epoch_s()
+    let grant = default_mesh_grant(req.grant_hdr, req.actor_hdr)
+
+    // Root UI
+    if (req.method == "GET" || head_only) && (req.path == "/" || req.path == "/index.html") {
+        return serve_ui_index(cfg, head_only)
+    }
+
+    // Health
+    if (req.method == "GET" || head_only) && (req.path == "/api/health" || req.path == "/health") {
+        let body = std.sync.Shared.with_mutex(shared) { box_ref =>
+            std.json.encode(build_agg_health(box_ref.state))
+        }
+        return build_json_resp("200 OK", body, head_only)
+    }
+
+    // TRANA-CAP-CONTENT-1.0 capability manifest
+    if (req.method == "GET" || head_only) && req.path == "/.well-known/ce-capability.json" {
+        let body = std.sync.Shared.with_mutex(shared) { box_ref =>
+            let h = build_agg_health(box_ref.state)
+            capability_manifest_json(h.host_node_did, h.assets_active, h.assets_revoked)
+        }
+        return build_json_resp("200 OK", body, head_only)
+    }
+
+    // TRANA-CAP-CONTENT-1.0 catalog
+    if (req.method == "GET" || head_only) && req.path == "/api/trana/catalog" {
+        let body = std.sync.Shared.with_mutex(shared) { box_ref =>
+            std.json.encode(build_trana_catalog(box_ref.state, true))
+        }
+        return build_json_resp("200 OK", body, head_only)
+    }
+
+    // Live ce://trana distributed content providers directory (fetched outside mutex!)
+    if (req.method == "GET" || head_only) && req.path == "/api/ocean/trana-providers" {
+        let body = fetch_trana_providers_json(cfg)
+        return build_json_resp("200 OK", body, head_only)
+    }
+
+    // Search API
+    if (req.method == "GET" || head_only) && req.path == "/api/ocean/search" {
+        let q = query_param(req.query, "q")
+        let kind_f = query_param(req.query, "kind")
+        let inc_rev_s = query_param(req.query, "include_revoked")
+        let inc_rev = inc_rev_s == "1" || inc_rev_s == "true"
+        let lim_s = query_param(req.query, "limit")
+        let lim: u64 = if lim_s.is_empty() {
+            100
+        } else {
+            std.num.parse_u64(lim_s) catch {
+                std.Malformed { .. } => 100,
+                std.Overflow { .. } => 100,
+            }
+        }
+        let body = std.sync.Shared.with_mutex(shared) { box_ref =>
+            std.json.encode(search_assets(box_ref.state, .Some(grant.clone()), q, kind_f, inc_rev, lim, now_s))
+        }
+        return build_json_resp("200 OK", body, head_only)
+    }
+
+    // Asset metadata lookup
+    if (req.method == "GET" || head_only) && req.path.starts_with("/api/ocean/asset/") {
+        let key = url_decode_param(req.path[17..req.path.len()].clone(), false)
+        let by_cid = key.starts_with("cid:ocean-")
+        let res = std.sync.Shared.with_mutex(shared) { box_ref =>
+            try resolve_asset_for_fetch(box_ref.state, .Some(grant.clone()), key, by_cid, now_s)
+        }
+        match res {
+            .Ok(a) => return build_json_resp("200 OK", std.json.encode(a), head_only),
+            .Err(e) => return build_agg_err_resp(e, "asset lookup failed", head_only),
+        }
+    }
+
+    // Direct peer-filesystem / capability-gated asset streaming (/f/<slug> and /cid/<cid>)
+    if (req.method == "GET" || head_only) && (req.path.starts_with("/f/") || req.path.starts_with("/cid/")) {
+        let by_cid = req.path.starts_with("/cid/")
+        let prefix_len: u64 = if by_cid { 5 } else { 3 }
+        let key = url_decode_param(req.path[prefix_len..req.path.len()].clone(), false)
+        if has_path_traversal(key) {
+            return build_agg_err_resp(AggregatorError.PathTraversal, "path traversal denied", head_only)
+        }
+        let lookup = std.sync.Shared.with_mutex(shared) { box_ref =>
+            let r = try resolve_asset_for_fetch(box_ref.state, .Some(grant.clone()), key, by_cid, now_s)
+            let tomb = if by_cid {
+                find_tombstone(box_ref.state, key, "")
+            } else {
+                find_tombstone(box_ref.state, "", key)
+            }
+            (r, tomb)
+        }
+        let (res, tomb_opt) = lookup
+        match res {
+            .Ok(asset) => return serve_asset_stream(cfg, asset, req.range_hdr, head_only),
+            .Err(.ContentRevoked) => {
+                let rev_body = match tomb_opt {
+                    .Some(t) => std.json.encode(RevokedErrorJson {
+                        ok: false,
+                        status: 410,
+                        error: "ContentRevoked",
+                        cid: t.cid,
+                        slug: t.slug,
+                        tombstone_id: t.tombstone_id,
+                        reason: t.reason,
+                        revoked_at_s: t.revoked_at_s,
+                    }),
+                    .None => std.json.encode(RevokedErrorJson {
+                        ok: false,
+                        status: 410,
+                        error: "ContentRevoked",
+                        cid: if by_cid { key.clone() } else { "" },
+                        slug: if by_cid { "" } else { key.clone() },
+                        tombstone_id: "tomb:revoked",
+                        reason: "Capability revoked by owner tombstone",
+                        revoked_at_s: now_s,
+                    }),
+                }
+                return build_json_resp("410 Gone", rev_body, head_only)
+            },
+            .Err(e) => return build_agg_err_resp(e, "asset unavailable", head_only),
+        }
+    }
+
+    // PRIMARY ZERO-UPLOAD ENDPOINT: POST /api/ocean/share
+    // Registers a direct Peer-Filesystem Capability Pointer on ce://trana & ce://ocean with ZERO file copying!
+    if req.method == "POST" && req.path == "/api/ocean/share" {
+        let raw_txt = std.text.from_utf8_slice(req.body_bytes.view_of()) catch {
+            std.Malformed { .. } => return build_agg_err_resp(AggregatorError.InvalidInput, "invalid utf8 share json", false),
+        }
+        let jp = std.json.decode<JsonSharePayload>(raw_txt) catch {
+            std.json.Bad { .. } => return build_agg_err_resp(AggregatorError.InvalidInput, "malformed share json", false),
+        }
+        let fs_path = jp.local_fs_path.trim()
+        if fs_path.is_empty() || !is_safe_peer_fs_path(fs_path) {
+            return build_agg_err_resp(AggregatorError.SecretRejected, "unsafe or secret peer filesystem path rejected fail-closed", false)
+        }
+        let base_name = basename_of_path(fs_path)
+        let kind = parse_asset_kind(jp.kind, base_name)
+        let scope = if jp.scope.is_empty() { OceanScope.PublicOpenSource } else { parse_ocean_scope(jp.scope) }
+
+        let b3 = jp.blake3_hex.trim()
+        let sz = jp.size_bytes
+        let sample = jp.body_sample.clone()
+
+        // If caller omitted hash/size, hash the local peer file directly in-place (zero upload!)
+        if b3.is_empty() || sz == 0 {
+            let insp = inspect_local_peer_file(fs_path, kind)
+            let .Some((fb3, fsz, fsamp)) = insp else {
+                return build_agg_err_resp(AggregatorError.NotFound, "peer local file unreadable or empty", false)
+            }
+            b3 = move fb3
+            sz = fsz
+            if sample.is_empty() {
+                sample = move fsamp
+            }
+        }
+
+        let sp_req = SharePointerReq {
+            slug: jp.slug.clone(),
+            title: jp.title.clone(),
+            local_fs_path: move fs_path,
+            origin_node: if jp.origin_node.is_empty() { "peer-node" } else { jp.origin_node.clone() },
+            host_node_did: if jp.host_node_did.is_empty() { cfg.host_node_did.clone() } else { jp.host_node_did.clone() },
+            kind: kind,
+            scope: scope,
+            blake3_hex: move b3,
+            size_bytes: sz,
+            owner_did: if jp.owner_did.is_empty() { req.actor_hdr.clone() } else { jp.owner_did.clone() },
+            peer_trana_uri: jp.peer_trana_uri.clone(),
+            tags: jp.tags.clone(),
+            body_sample: move sample,
+        }
+
+        let share_out = std.sync.Shared.with_mutex(shared) { mut box_ref =>
+            let r = try share_peer_pointer(mut box_ref.state, .Some(grant.clone()), sp_req, now_s)
+            let snap_opt: Option<OceanAggregatorState> = if r.is_ok() {
+                .Some(box_ref.state.clone())
+            } else {
+                .None
+            }
+            (r, snap_opt)
+        }
+        let (res, snap_opt) = share_out
+        match res {
+            .Err(e) => return build_agg_err_resp(e, "peer-filesystem share rejected fail-closed", false),
+            .Ok(resp) => {
+                if snap_opt is .Some(snap) {
+                    save_aggregator_state(cfg.state_path, snap) catch {
+                        std.sys.IoError { .. } => return build_json_resp("500 Internal Server Error", "{\"ok\":false,\"error\":\"StateWriteFailed\"}", false),
+                    }
+                }
+                return build_json_resp("200 OK", std.json.encode(resp), false)
+            },
+        }
+    }
+
+    // Optional fallback: browser drag-and-drop upload (when browser lacks direct OS path)
+    if req.method == "POST" && req.path == "/api/ocean/upload" {
+        let is_json = ascii_lower_str(req.content_type).contains("application/json")
+        let slug = query_param(req.query, "slug")
+        let title = query_param(req.query, "title")
+        let filename = query_param(req.query, "filename")
+        let kind_s = query_param(req.query, "kind")
+        let scope_s = query_param(req.query, "scope")
+        let tags = parse_csv_tags(query_param(req.query, "tags"))
+        let uploader = if req.actor_hdr.is_empty() { query_param(req.query, "uploaded_by") } else { req.actor_hdr.clone() }
+        let payload_bytes: Vec<u8> = []
+
+        if is_json {
+            let raw_txt = std.text.from_utf8_slice(req.body_bytes.view_of()) catch {
+                std.Malformed { .. } => return build_agg_err_resp(AggregatorError.InvalidInput, "invalid utf8 json body", false),
+            }
+            let jp = std.json.decode<JsonUploadPayload>(raw_txt) catch {
+                std.json.Bad { .. } => return build_agg_err_resp(AggregatorError.InvalidInput, "malformed upload json", false),
+            }
+            if !jp.slug.is_empty() { slug = jp.slug.clone() }
+            if !jp.title.is_empty() { title = jp.title.clone() }
+            if !jp.filename.is_empty() { filename = jp.filename.clone() }
+            if !jp.kind.is_empty() { kind_s = jp.kind.clone() }
+            if !jp.scope.is_empty() { scope_s = jp.scope.clone() }
+            if !jp.tags.is_empty() { tags = jp.tags.clone() }
+            if !jp.uploaded_by.is_empty() { uploader = jp.uploaded_by.clone() }
+            payload_bytes = std.bytes.of_str(jp.body)
+        } else {
+            payload_bytes = req.body_bytes.clone()
+        }
+
+        if filename.is_empty() {
+            filename = if !slug.is_empty() { slug.clone() } else { "upload.bin" }
+        }
+        let kind = parse_asset_kind(kind_s, filename)
+        let scope = if scope_s.is_empty() { OceanScope.PublicOpenSource } else { parse_ocean_scope(scope_s) }
+        let up_req = UploadAssetReq {
+            slug: move slug,
+            title: move title,
+            filename: move filename,
+            kind: kind,
+            scope: scope,
+            host_node_did: cfg.host_node_did.clone(),
+            uploaded_by: move uploader,
+            tags: move tags,
+        }
+
+        let ingest_out = std.sync.Shared.with_mutex(shared) { mut box_ref =>
+            let r = try ingest_asset(mut box_ref.state, .Some(grant.clone()), up_req, payload_bytes.view_of(), now_s)
+            let snap_opt: Option<OceanAggregatorState> = if r.is_ok() {
+                .Some(box_ref.state.clone())
+            } else {
+                .None
+            }
+            (r, snap_opt)
+        }
+        let (res, snap_opt) = ingest_out
+        match res {
+            .Err(e) => return build_agg_err_resp(e, "upload rejected fail-closed", false),
+            .Ok(resp) => {
+                write_blob_bytes(cfg.data_dir, resp.blake3_hex, payload_bytes) catch {
+                    std.sys.IoError { .. } => return build_json_resp("500 Internal Server Error", "{\"ok\":false,\"error\":\"BlobWriteFailed\"}", false),
+                }
+                if snap_opt is .Some(snap) {
+                    save_aggregator_state(cfg.state_path, snap) catch {
+                        std.sys.IoError { .. } => return build_json_resp("500 Internal Server Error", "{\"ok\":false,\"error\":\"StateWriteFailed\"}", false),
+                    }
+                }
+                return build_json_resp("200 OK", std.json.encode(resp), false)
+            },
+        }
+    }
+
+    // Revoke capability -> signed RevocationTombstone + instant 410 ContentRevoked
+    if req.method == "POST" && req.path == "/api/ocean/revoke" {
+        let raw_txt = std.text.from_utf8_slice(req.body_bytes.view_of()) catch {
+            std.Malformed { .. } => return build_agg_err_resp(AggregatorError.InvalidInput, "invalid utf8 revoke json", false),
+        }
+        let rreq = std.json.decode<RevokeReq>(raw_txt) catch {
+            std.json.Bad { .. } => return build_agg_err_resp(AggregatorError.InvalidInput, "malformed revoke json", false),
+        }
+        let rev_out = std.sync.Shared.with_mutex(shared) { mut box_ref =>
+            let r = try revoke_asset(mut box_ref.state, .Some(grant.clone()), rreq, now_s)
+            let snap_opt: Option<OceanAggregatorState> = if r.is_ok() {
+                .Some(box_ref.state.clone())
+            } else {
+                .None
+            }
+            (r, snap_opt)
+        }
+        let (res, snap_opt) = rev_out
+        match res {
+            .Err(e) => return build_agg_err_resp(e, "revoke failed", false),
+            .Ok(resp) => {
+                if snap_opt is .Some(snap) {
+                    match try save_aggregator_state(cfg.state_path, snap) { .Ok(()) => {}, .Err(_) => {} }
+                }
+                return build_json_resp("200 OK", std.json.encode(resp), false)
+            },
+        }
+    }
+
+    // Hard purge -> ALWAYS fail-closed 403 PasskeyRequired (PermanentDelete -> ce://approve)
+    if req.method == "POST" && req.path == "/api/ocean/purge" {
+        let raw_txt = std.text.from_utf8_slice(req.body_bytes.view_of()) catch {
+            std.Malformed { .. } => return build_agg_err_resp(AggregatorError.InvalidInput, "invalid utf8 purge json", false),
+        }
+        let preq = std.json.decode<HardPurgeReq>(raw_txt) catch {
+            std.json.Bad { .. } => return build_agg_err_resp(AggregatorError.InvalidInput, "malformed purge json", false),
+        }
+        let res = std.sync.Shared.with_mutex(shared) { mut box_ref =>
+            try hard_purge_asset(mut box_ref.state, .Some(grant.clone()), preq, now_s)
+        }
+        match res {
+            .Err(e) => return build_agg_err_resp(e, "hard purge requires hardware PermanentDelete passkey at ce://approve", false),
+            .Ok(_) => return build_json_resp("200 OK", "{\"ok\":true,\"purged\":true}", false),
+        }
+    }
+
+    // Sync manifest to ce://trana backend
+    if req.method == "POST" && req.path == "/api/ocean/trana-sync" {
+        let active_cnt = std.sync.Shared.with_mutex(shared) { box_ref =>
+            build_agg_health(box_ref.state).assets_active
+        }
+        let remote_ok = notify_trana_backend(cfg, active_cnt)
+        let (sync_cnt, snap) = std.sync.Shared.with_mutex(shared) { mut box_ref =>
+            box_ref.state.trana_sync_count += 1
+            box_ref.state.last_trana_sync_s = now_s
+            (box_ref.state.trana_sync_count, box_ref.state.clone())
+        }
+        match try save_aggregator_state(cfg.state_path, snap) { .Ok(()) => {}, .Err(_) => {} }
+        let resp = TranaSyncResp {
+            ok: true,
+            synced_to: "ce://trana",
+            ce_uri: "ce://ocean",
+            item_count: active_cnt,
+            remote_ok: remote_ok,
+            sync_count: sync_cnt,
+        }
+        return build_json_resp("200 OK", std.json.encode(resp), false)
+    }
+
+    build_agg_err_resp(AggregatorError.NotFound, "unknown ce://ocean route", head_only)
+}
+
+priv fn read_full_http_bytes(conn: std.os.Fd, mut buf: std.bytes.Bytes, mut tmp: std.bytes.Bytes) -> Option<ParsedHttpRequest> needs { std.sys.Net } {
+    buf.clear()
+    let headers_done = false
+    let hdr_end_pos: u64 = 0
+    let expected_total: u64 = 0
+    let hdr_text = ""
+
+    loop (reads: u64 = 0) {
+        if reads >= 4096 || buf.len() >= OCEAN_MAX_UPLOAD_BYTES + 32768 {
+            break
+        }
+        tmp.clear()
+        let n = std.sys.Net.recv_upto(conn, mut tmp, 65536) catch {
+            std.sys.IoError { .. } => 0,
+        }
+        if n == 0 {
+            break
+        }
+        buf.push_bytes(tmp.view_of())
+        if !headers_done {
+            if find_header_end_bytes(buf.view_of()) is .Some(pos) {
+                headers_done = true
+                hdr_end_pos = pos
+                let hdr_b = std.bytes.Bytes.with_capacity(pos)
+                let view_all = buf.view_of()
+                for i in 0..pos {
+                    hdr_b.push_byte(view_all[i])
+                }
+                hdr_text = hdr_b.to_str() catch { std.Malformed { .. } => return .None }
+                let cl_s = extract_hdr_value(hdr_text, "content-length")
+                let cl: u64 = if cl_s.is_empty() {
+                    0
+                } else {
+                    std.num.parse_u64(cl_s) catch {
+                        std.Malformed { .. } => 0,
+                        std.Overflow { .. } => OCEAN_MAX_UPLOAD_BYTES + 1,
+                    }
+                }
+                let clamped = if cl > OCEAN_MAX_UPLOAD_BYTES + 1 { OCEAN_MAX_UPLOAD_BYTES + 1 } else { cl }
+                expected_total = pos + 4 + clamped
+            }
+        }
+        if headers_done && buf.len() >= expected_total {
+            break
+        }
+        continue(reads + 1)
+    }
+
+    if !headers_done || buf.is_empty() {
+        return .None
+    }
+    let body_start = hdr_end_pos + 4
+    let view_final = buf.view_of()
+    let total_len = view_final.len()
+    let body_end = if expected_total > body_start && expected_total < total_len { expected_total } else { total_len }
+    let body_cap = if body_end > body_start { body_end - body_start } else { 0 }
+    let body_buf = std.bytes.Bytes.with_capacity(body_cap)
+    if body_end > body_start {
+        for i in body_start..body_end {
+            body_buf.push_byte(view_final[i])
+        }
+    }
+    let body_vec = std.bytes.Bytes.into_vec(move body_buf)
+    parse_http_header_block(hdr_text, move body_vec)
+}
+
+priv fn send_all_quiet(conn: std.os.Fd, data: [u8]) -> bool needs { std.sys.Net } {
+    match try std.sys.Net.send(conn, data) {
+        .Ok(()) => true,
+        .Err(_) => false,
+    }
+}
+
+priv fn run_ocean_worker(
+    move rx: std.sync.Receiver<std.os.Fd>,
+    move shared: std.sync.Shared<std.sync.Mutex<OceanHttpBox>>,
+    cfg: OceanServerConfig,
+) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let buf = std.bytes.Bytes.with_capacity(16384)
+    let tmp = std.bytes.Bytes.with_capacity(16384)
+    loop (handled: u64 = 0) {
+        let conn = rx.recv() catch {
+            std.sync.ChannelClosed { .. } => break
+        }
+        if read_full_http_bytes(conn, mut buf, mut tmp) is .Some(parsed) {
+            let wire = dispatch_http_request(parsed, shared, cfg)
+            let _ = send_all_quiet(conn, wire.view_of())
+        }
+        std.sys.Net.close_quiet(move conn)
+        continue(handled + 1)
+    }
+    std.sync.Shared.release_mutex(move shared)
+    std.sync.Receiver.release(move rx)
+}
+
+pub fn serve_ocean_http(port: u16, cfg: OceanServerConfig) -> u8 needs { std.sys.Net, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port: port }
+    let opts = std.sys.ListenOptions { reuse_addr: true, reuse_port: false, backlog: 256 }
+    let listener = std.sys.Net.listen(addr, opts) catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("ocean-blood-core: failed to bind loopback port $port")
+            return 1
+        }
+    }
+    let init_state = load_aggregator_state(cfg.state_path, cfg.host_node_did)
+    let h = build_agg_health(init_state)
+    std.sys.Stdio.eprintln("ce://ocean ($OCEAN_CELL_ID, $OCEAN_ENGINE, $OCEAN_LICENSE, $OCEAN_HTTP_WORKERS workers, zero-upload peer-fs over ce://trana) listening on loopback:$port (active=${h.assets_active}, zero_upload=${h.zero_upload_peer_assets}, revoked=${h.assets_revoked})")
+
+    let conn_ch: std.sync.Channel<std.os.Fd> = std.sync.Channel.new(256)
+    let conn_sink = conn_ch.sink()
+    let shared_box = std.sync.Shared.new_mutex(OceanHttpBox { state: move init_state })
+
+    std.sync.Channel.with_receiver(conn_ch) { conn_rx =>
+        scope {
+            let workers: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
+            for _w in 0..OCEAN_HTTP_WORKERS {
+                let t = fork {
+                    let w_rx = conn_rx.share()
+                    let w_sh = shared_box.share()
+                    run_ocean_worker(move w_rx, move w_sh, clone_server_config(cfg))
+                }
+                workers.push_linear(move t)
+            }
+            loop (accepted: u64 = 1) {
+                if accepted == 0 { break }
+                let conn = std.sys.Net.accept(listener) catch {
+                    std.sys.IoError { .. } => continue(accepted + 1),
+                }
+                match conn_sink.send(move conn) {
+                    .Ok(()) => {},
+                    .Err(.Full { item }) => std.sys.Net.close_quiet(move item),
+                    .Err(.Closed { item }) => {
+                        std.sys.Net.close_quiet(move item)
+                        break
+                    },
+                }
+                continue(accepted + 1)
+            }
+            std.sync.Sink.close(conn_sink)
+            workers.drain_with { move t => std.tasks.Task.join_ok(move t) }
+        }
+    }
+    std.sync.Shared.release_mutex(move shared_box)
+    std.sync.Sink.release(move conn_sink)
+    std.sync.Channel.close_drain(move conn_ch) { move fd => std.sys.Net.close_quiet(move fd) }
+    std.sys.Net.close_quiet(move listener)
+    0
+}

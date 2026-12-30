@@ -1,0 +1,6 @@
+Package {
+    name: "ocean_core"
+    version: "2.0.0"
+    entry: "ocean_core.main"
+    caps: [.Fs, .Net, .Env, .Stdio, .Clock, .Process, .Scheduler]
+}

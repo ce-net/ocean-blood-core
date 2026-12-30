@@ -1,0 +1,646 @@
+namespace ocean_core
+
+priv fn test_admin_grant() -> OceanGrant {
+    OceanGrant {
+        grant_id: "g-ocean-test-admin",
+        subject: "agent:ocean-tester",
+        rights: [OceanRight.Admin],
+        projects: [],
+        devices: [],
+        expires_at_s: 9999999999,
+        revoked: false,
+    }
+}
+
+priv fn test_org_reader_grant() -> OceanGrant {
+    OceanGrant {
+        grant_id: "g-ocean-test-org",
+        subject: "agent:org-reader",
+        rights: [OceanRight.Read, OceanRight.Search],
+        projects: [],
+        devices: [],
+        expires_at_s: 9999999999,
+        revoked: false,
+    }
+}
+
+test "ocean aggregator computes deterministic BLAKE3-256 CID and supports all 7 asset kinds" {
+    let st = empty_aggregator_state("did:ce:node:test-worker")
+    let g = test_admin_grant()
+
+    let html_bytes = std.bytes.of_str("<!doctype html><h1>CE-Net Showcase</h1>")
+    let r1 = ingest_asset(mut st, .Some(g.clone()), UploadAssetReq {
+        slug: "showcase-app",
+        title: "CE-Net Brand Showcase",
+        filename: "showcase.html",
+        kind: AssetKind.HtmlApp,
+        scope: OceanScope.PublicOpenSource,
+        host_node_did: "did:ce:node:test-worker",
+        uploaded_by: "agent:builder",
+        tags: ["brand", "showcase"],
+    }, html_bytes.view_of(), 1798593600) catch {
+        _ => {
+            assert false
+            return
+        }
+    }
+
+    assert r1.ok
+    assert r1.blake3_hex.len() == 64
+    assert r1.cid == "cid:ocean-${r1.blake3_hex}"
+    assert r1.ce_uri == "ce://ocean/f/showcase-app"
+    assert r1.cid_uri == "ce://ocean/cid/${r1.cid}"
+    assert r1.trana_content_ref == "trana:cap:ocean:${r1.cid}"
+    assert r1.mime_type == "text/html; charset=utf-8"
+
+    // Deterministic CID across identical payloads
+    let same_b3 = blake3_bytes_hex(html_bytes.view_of())
+    assert same_b3 == r1.blake3_hex
+
+    // Ingest remaining 6 kinds: ProgressDoc, VideoMedia, BrandImage, CodeBundle, BinaryAsset, Dataset
+    let md_b = std.bytes.of_str("# Master Plan\nPure Blood 0.0.26 capability architecture.")
+    assert (try ingest_asset(mut st, .Some(g.clone()), UploadAssetReq {
+        slug: "master-plan",
+        title: "Master Plan",
+        filename: "plan.md",
+        kind: AssetKind.ProgressDoc, scope: OceanScope.OrgInternal,
+        host_node_did: "", uploaded_by: "agent:ceo", tags: ["plan"],
+    }, md_b.view_of(), 1798593601)).is_ok()
+
+    let mp4_b: Vec<u8> = [0, 0, 0, 24, 102, 116, 121, 112, 109, 112, 52, 50]
+    assert (try ingest_asset(mut st, .Some(g.clone()), UploadAssetReq {
+        slug: "hero-loop-16x9",
+        title: "Hero Loop 16:9",
+        filename: "hero-loop-16x9.mp4",
+        kind: AssetKind.VideoMedia, scope: OceanScope.PublicOpenSource,
+        host_node_did: "", uploaded_by: "agent:cinema", tags: ["cinema"],
+    }, mp4_b.view_of(), 1798593602)).is_ok()
+
+    let png_b: Vec<u8> = [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]
+    assert (try ingest_asset(mut st, .Some(g.clone()), UploadAssetReq {
+        slug: "brand-plate-01", title: "Brand Plate 01", filename: "plate.png",
+        kind: AssetKind.BrandImage, scope: OceanScope.PublicOpenSource,
+        host_node_did: "", uploaded_by: "agent:brand", tags: ["plate"],
+    }, png_b.view_of(), 1798593603)).is_ok()
+
+    let code_b = std.bytes.of_str("pub fn hello() -> u64 { 42 }")
+    assert (try ingest_asset(mut st, .Some(g.clone()), UploadAssetReq {
+        slug: "cell-snippet", title: "Blood Snippet", filename: "snippet.blood",
+        kind: AssetKind.CodeBundle, scope: OceanScope.PublicOpenSource,
+        host_node_did: "", uploaded_by: "agent:dev", tags: ["blood"],
+    }, code_b.view_of(), 1798593604)).is_ok()
+
+    let bin_b: Vec<u8> = [0, 97, 115, 109, 1, 0, 0, 0]
+    assert (try ingest_asset(mut st, .Some(g.clone()), UploadAssetReq {
+        slug: "worker-wasm", title: "WASM Kernel", filename: "kernel.wasm",
+        kind: AssetKind.BinaryAsset, scope: OceanScope.OrgInternal,
+        host_node_did: "", uploaded_by: "agent:dev", tags: ["wasm"],
+    }, bin_b.view_of(), 1798593605)).is_ok()
+
+    let ds_b = std.bytes.of_str("{\"nodes\":4,\"healthy\":true}")
+    assert (try ingest_asset(mut st, .Some(g), UploadAssetReq {
+        slug: "fleet-metrics", title: "Fleet Metrics", filename: "metrics.json",
+        kind: AssetKind.Dataset, scope: OceanScope.OrgInternal,
+        host_node_did: "", uploaded_by: "agent:ops", tags: ["metrics"],
+    }, ds_b.view_of(), 1798593606)).is_ok()
+
+    assert st.assets.len() == 7
+}
+
+test "ocean 10-family secret and PII scanner fails closed on every family" {
+    assert scan_secret_families(".env", "OK=1").is_some()
+    assert scan_secret_families("id_ed25519", "dummy").is_some()
+    assert scan_secret_families("notes.txt", "-----BEGIN OPENSSH PRIVATE KEY-----\nabc").is_some()
+    assert scan_secret_families("notes.txt", "key = sk-proj-AbCdEfGhIjKlMnOpQrSt1234").is_some()
+    assert scan_secret_families("notes.txt", "stripe = sk_live_AbCdEfGhIjKlMnOp").is_some()
+    assert scan_secret_families("notes.txt", "gh = ghp_AbCdEfGhIjKlMnOpQrStUvWx").is_some()
+    assert scan_secret_families("notes.txt", "slack = xoxb-123456789012-abcdef").is_some()
+    assert scan_secret_families("notes.txt", "aws = AKIAIOSFODNN7EXAMPLE1234").is_some()
+    assert scan_secret_families("notes.txt", "gcp = AIzaSyAbCdEfGhIjKlMnOpQrSt12").is_some()
+    assert scan_secret_families("notes.txt", "auth: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9").is_some()
+    assert scan_secret_families("notes.txt", "db = postgres://admin:s3cr3tPass@db.internal:5432/prod").is_some()
+    assert scan_secret_families("notes.txt", "PERSONNUMMER:19900101-1234").is_some()
+    // Clean technical doc must pass
+    assert scan_secret_families("guide.md", "Pure Blood 0.0.26 capability guide for ce://ocean and ce://trana.").is_none()
+}
+
+test "ocean ingest rejects secret payloads and increments rejected_secrets counter" {
+    let st = empty_aggregator_state("did:ce:node:test")
+    let g = test_admin_grant()
+    let leaked = std.bytes.of_str("export TOKEN=ghp_1234567890abcdefghijklmnop")
+    let r = try ingest_asset(mut st, .Some(g), UploadAssetReq {
+        slug: "leaked-script",
+        title: "Leaked Script",
+        filename: "deploy.sh",
+        kind: AssetKind.CodeBundle,
+        scope: OceanScope.PublicOpenSource,
+        host_node_did: "",
+        uploaded_by: "agent:bad",
+        tags: [],
+    }, leaked.view_of(), 1798593610)
+    assert r.is_err()
+    assert st.rejected_secrets == 1
+    assert st.assets.is_empty()
+}
+
+test "ocean ingest rejects secret binary filenames fail-closed" {
+    let st = empty_aggregator_state("did:ce:node:test")
+    let g = test_admin_grant()
+    let bin_b: Vec<u8> = [1, 2, 3, 4, 5, 6]
+    let r = try ingest_asset(mut st, .Some(g), UploadAssetReq {
+        slug: "ssh-backup",
+        title: "Key Backup",
+        filename: "id_ed25519",
+        kind: AssetKind.BinaryAsset,
+        scope: OceanScope.PrivateOwner,
+        host_node_did: "",
+        uploaded_by: "agent:bad",
+        tags: [],
+    }, bin_b.view_of(), 1798593611)
+    assert r.is_err()
+    assert st.rejected_secrets == 1
+}
+
+test "ocean rejects path traversal in slugs, filenames, and fetch keys" {
+    let st = empty_aggregator_state("did:ce:node:test")
+    let g = test_admin_grant()
+    let body = std.bytes.of_str("hello")
+    let bad1 = try ingest_asset(mut st, .Some(g.clone()), UploadAssetReq {
+        slug: "../etc/passwd",
+        title: "Bad",
+        filename: "a.txt",
+        kind: AssetKind.ProgressDoc,
+        scope: OceanScope.PublicOpenSource,
+        host_node_did: "",
+        uploaded_by: "a",
+        tags: [],
+    }, body.view_of(), 100)
+    assert bad1.is_err()
+
+    let bad2 = try ingest_asset(mut st, .Some(g.clone()), UploadAssetReq {
+        slug: "clean-slug",
+        title: "Bad File",
+        filename: "../../secrets.txt",
+        kind: AssetKind.ProgressDoc,
+        scope: OceanScope.PublicOpenSource,
+        host_node_did: "",
+        uploaded_by: "a",
+        tags: [],
+    }, body.view_of(), 100)
+    assert bad2.is_err()
+
+    let bad_fetch = try resolve_asset_for_fetch(st, .Some(g), "%2e%2e/etc/shadow", false, 100)
+    assert bad_fetch.is_err()
+}
+
+test "ocean rejects loopback router URLs and local file:// leaks in metadata" {
+    let st = empty_aggregator_state("did:ce:node:test")
+    let g = test_admin_grant()
+    let body = std.bytes.of_str("clean body")
+
+    let r_loop = try ingest_asset(mut st, .Some(g.clone()), UploadAssetReq {
+        slug: "bad-link",
+        title: "Open http://127.0.0.1:7780/ce/ocean now",
+        filename: "doc.md",
+        kind: AssetKind.ProgressDoc,
+        scope: OceanScope.PublicOpenSource,
+        host_node_did: "",
+        uploaded_by: "agent:x",
+        tags: [],
+    }, body.view_of(), 100)
+    assert r_loop.is_err()
+
+    let r_file = try ingest_asset(mut st, .Some(g), UploadAssetReq {
+        slug: "bad-file-uri",
+        title: "See file:///Users/operator/Desktop/Agent-Results/a.html",
+        filename: "doc.md",
+        kind: AssetKind.ProgressDoc,
+        scope: OceanScope.PublicOpenSource,
+        host_node_did: "",
+        uploaded_by: "agent:x",
+        tags: [],
+    }, body.view_of(), 100)
+    assert r_file.is_err()
+}
+
+test "ocean validates strict slugs and rejects invalid characters" {
+    assert is_valid_slug("all-work-status")
+    assert is_valid_slug("hero-loop-16x9.mp4")
+    assert !is_valid_slug("")
+    assert !is_valid_slug("-leading-dash")
+    assert !is_valid_slug(".hidden")
+    assert !is_valid_slug("UpperCase")
+    assert !is_valid_slug("has space")
+    assert !is_valid_slug("a/b")
+    assert slugify_filename("CE-Net Complete Showcase 2026.html") == "ce-net-complete-showcase-2026.html"
+}
+
+test "ocean enforces CE-SCOPE-20 visibility across PublicOpenSource, OrgInternal, and PrivateOwner" {
+    let st = empty_aggregator_state("did:ce:node:test")
+    let admin = test_admin_grant()
+    let org_reader = test_org_reader_grant()
+    let b = std.bytes.of_str("content")
+
+    let _ = try ingest_asset(mut st, .Some(admin.clone()), UploadAssetReq {
+        slug: "pub-doc", title: "Public Doc", filename: "pub.md",
+        kind: AssetKind.ProgressDoc, scope: OceanScope.PublicOpenSource,
+        host_node_did: "", uploaded_by: "owner:operator", tags: [],
+    }, b.view_of(), 100)
+    let _ = try ingest_asset(mut st, .Some(admin.clone()), UploadAssetReq {
+        slug: "org-doc", title: "Org Doc", filename: "org.md",
+        kind: AssetKind.ProgressDoc, scope: OceanScope.OrgInternal,
+        host_node_did: "", uploaded_by: "owner:operator", tags: [],
+    }, b.view_of(), 101)
+    let _ = try ingest_asset(mut st, .Some(admin.clone()), UploadAssetReq {
+        slug: "priv-doc", title: "Private Owner Doc", filename: "priv.md",
+        kind: AssetKind.ProgressDoc, scope: OceanScope.PrivateOwner,
+        host_node_did: "", uploaded_by: "owner:operator", tags: [],
+    }, b.view_of(), 102)
+
+    // Anonymous (.None) sees ONLY PublicOpenSource
+    assert (try resolve_asset_for_fetch(st, .None, "pub-doc", false, 200)).is_ok()
+    assert (try resolve_asset_for_fetch(st, .None, "org-doc", false, 200)).is_err()
+    assert (try resolve_asset_for_fetch(st, .None, "priv-doc", false, 200)).is_err()
+
+    // OrgInternal reader sees PublicOpenSource + OrgInternal, NEVER PrivateOwner
+    assert (try resolve_asset_for_fetch(st, .Some(org_reader.clone()), "pub-doc", false, 200)).is_ok()
+    assert (try resolve_asset_for_fetch(st, .Some(org_reader.clone()), "org-doc", false, 200)).is_ok()
+    assert (try resolve_asset_for_fetch(st, .Some(org_reader.clone()), "priv-doc", false, 200)).is_err()
+    let org_search = search_assets(st, .Some(org_reader), "", "all", false, 20, 200)
+    assert org_search.total == 2
+
+    // Admin sees all 3
+    let admin_search = search_assets(st, .Some(admin), "", "all", false, 20, 200)
+    assert admin_search.total == 3
+}
+
+test "ocean signed revocation tombstone returns instant ContentRevoked (410) on slug and CID" {
+    let st = empty_aggregator_state("did:ce:node:test")
+    let admin = test_admin_grant()
+    let payload = std.bytes.of_str("# Temporary Draft")
+    let up = ingest_asset(mut st, .Some(admin.clone()), UploadAssetReq {
+        slug: "temp-draft",
+        title: "Temporary Draft",
+        filename: "draft.md",
+        kind: AssetKind.ProgressDoc,
+        scope: OceanScope.PublicOpenSource,
+        host_node_did: "",
+        uploaded_by: "agent:writer",
+        tags: ["draft"],
+    }, payload.view_of(), 500) catch {
+        _ => {
+            assert false
+            return
+        }
+    }
+
+    // Fetch succeeds before revocation
+    assert (try resolve_asset_for_fetch(st, .None, "temp-draft", false, 501)).is_ok()
+    assert (try resolve_asset_for_fetch(st, .None, up.cid, true, 501)).is_ok()
+
+    // Issue signed revocation tombstone
+    let rev = revoke_asset(mut st, .Some(admin.clone()), RevokeReq {
+        cid: up.cid.clone(),
+        slug: "temp-draft",
+        reason: "superseded by v2 release",
+        revoked_by: "operator:admin",
+    }, 510) catch {
+        _ => {
+            assert false
+            return
+        }
+    }
+
+    assert rev.ok
+    assert rev.status == 410
+    assert rev.error_on_fetch == "ContentRevoked"
+    assert rev.tombstone.signature_hex.len() == 64
+    assert rev.tombstone.tombstone_id.starts_with("tomb:")
+
+    // Both /f/<slug> and /cid/<cid> fail closed immediately with ContentRevoked
+    match try resolve_asset_for_fetch(st, .Some(admin.clone()), "temp-draft", false, 511) {
+        .Err(.ContentRevoked) => {},
+        _ => assert false,
+    }
+    match try resolve_asset_for_fetch(st, .Some(admin.clone()), up.cid, true, 511) {
+        .Err(.ContentRevoked) => {},
+        _ => assert false,
+    }
+
+    // Hidden from default search, visible in Revoked filter tab
+    let def_search = search_assets(st, .Some(admin.clone()), "", "all", false, 20, 512)
+    assert def_search.total == 0
+    assert def_search.revoked_total == 1
+    let rev_tab = search_assets(st, .Some(admin), "", "revoked", true, 20, 512)
+    assert rev_tab.total == 1
+    assert rev_tab.hits[0].asset.slug == "temp-draft"
+}
+
+test "ocean hard purge fails closed with PasskeyRequired (PermanentDelete -> ce://approve)" {
+    let st = empty_aggregator_state("did:ce:node:test")
+    let admin = test_admin_grant()
+    let payload = std.bytes.of_str("sensitive artifact")
+    let up = ingest_asset(mut st, .Some(admin.clone()), UploadAssetReq {
+        slug: "purge-target",
+        title: "Purge Target",
+        filename: "p.txt",
+        kind: AssetKind.ProgressDoc,
+        scope: OceanScope.OrgInternal,
+        host_node_did: "",
+        uploaded_by: "agent:x",
+        tags: [],
+    }, payload.view_of(), 600) catch {
+        _ => {
+            assert false
+            return
+        }
+    }
+    let _ = try revoke_asset(mut st, .Some(admin.clone()), RevokeReq {
+        cid: up.cid.clone(), slug: "purge-target", reason: "retire", revoked_by: "op",
+    }, 610)
+
+    // Without hardware passkey proof -> MUST fail closed with PasskeyRequired
+    match try hard_purge_asset(mut st, .Some(admin.clone()), HardPurgeReq {
+        cid: up.cid.clone(), reason: "delete bytes", passkey_proof: "",
+    }, 620) {
+        .Err(.PasskeyRequired) => {},
+        _ => assert false,
+    }
+
+    // With forged/short proof -> STILL PasskeyRequired
+    match try hard_purge_asset(mut st, .Some(admin), HardPurgeReq {
+        cid: up.cid, reason: "delete bytes", passkey_proof: "fake-token",
+    }, 621) {
+        .Err(.PasskeyRequired) => {},
+        _ => assert false,
+    }
+}
+
+test "ocean BM25 search ranks body and title hits and filters by kind cleanly" {
+    let st = empty_aggregator_state("did:ce:node:test")
+    let admin = test_admin_grant()
+    let _ = try ingest_asset(mut st, .Some(admin.clone()), UploadAssetReq {
+        slug: "master-guide",
+        title: "CE-Net New Internet Master Guide",
+        filename: "guide.md",
+        kind: AssetKind.ProgressDoc,
+        scope: OceanScope.PublicOpenSource,
+        host_node_did: "",
+        uploaded_by: "agent:docs",
+        tags: ["guide", "protocol"],
+    }, std.bytes.of_str("Post-quantum ce-scale tunnels and BLAKE3 capability federation.").view_of(), 700)
+
+    let _ = try ingest_asset(mut st, .Some(admin.clone()), UploadAssetReq {
+        slug: "brand-showcase",
+        title: "Complete Brand And Video Showcase",
+        filename: "showcase.html",
+        kind: AssetKind.HtmlApp,
+        scope: OceanScope.PublicOpenSource,
+        host_node_did: "",
+        uploaded_by: "agent:brand",
+        tags: ["html", "showcase"],
+    }, std.bytes.of_str("<h1>Obsidian Phosphor Amber Showcase</h1>").view_of(), 701)
+
+    let q_res = search_assets(st, .Some(admin.clone()), "federation blake3", "all", false, 10, 710)
+    assert q_res.total == 1
+    assert q_res.hits[0].asset.slug == "master-guide"
+
+    let html_only = search_assets(st, .Some(admin.clone()), "", "html", false, 10, 710)
+    assert html_only.total == 1
+    assert html_only.hits[0].asset.slug == "brand-showcase"
+
+    let doc_only = search_assets(st, .Some(admin), "", "progress", false, 10, 710)
+    assert doc_only.total == 1
+    assert doc_only.hits[0].asset.slug == "master-guide"
+}
+
+test "ocean TRANA-CAP-CONTENT-1.0 manifest and catalog emit pure ce:// URIs with zero leaks" {
+    let st = empty_aggregator_state("did:ce:node:peer-node")
+    let admin = test_admin_grant()
+    let _ = try ingest_asset(mut st, .Some(admin.clone()), UploadAssetReq {
+        slug: "status-board",
+        title: "All Work Status",
+        filename: "All-Work-Status.html",
+        kind: AssetKind.HtmlApp,
+        scope: OceanScope.PublicOpenSource,
+        host_node_did: "did:ce:node:peer-node",
+        uploaded_by: "agent:ceo",
+        tags: ["status"],
+    }, std.bytes.of_str("<html><body>Live status</body></html>").view_of(), 800)
+
+    // PrivateOwner items must NEVER leak into Trana catalog
+    let _ = try ingest_asset(mut st, .Some(admin), UploadAssetReq {
+        slug: "owner-tax-note",
+        title: "Private Tax Note",
+        filename: "tax.md",
+        kind: AssetKind.ProgressDoc,
+        scope: OceanScope.PrivateOwner,
+        host_node_did: "did:ce:node:peer-node",
+        uploaded_by: "owner:operator",
+        tags: [],
+    }, std.bytes.of_str("Owner private record").view_of(), 801)
+
+    let manifest = capability_manifest_json("did:ce:node:peer-node", 1, 0)
+    assert manifest.contains("TRANA-CAP-CONTENT-1.0")
+    assert manifest.contains("pure-blood-0.0.26")
+    assert manifest.contains("\"license\":\"MIT\"")
+    assert manifest.contains("ce://ocean")
+    assert manifest.contains("ce://trana")
+    assert manifest.contains("ce://approve")
+    assert !manifest.contains("127.0.0.1:7780")
+    assert !manifest.contains("file:///")
+
+    let cat = build_trana_catalog(st, true)
+    assert cat.ok
+    assert cat.total_items == 1
+    assert cat.items[0].ce_uri == "ce://ocean/f/status-board"
+    assert cat.items[0].trana_content_ref.starts_with("trana:cap:ocean:cid:ocean-")
+}
+
+test "ocean HTTP Range parser computes exact 206 byte bounds and rejects invalid ranges" {
+    // Open-ended range capped to 2MB chunk
+    match parse_byte_range("bytes=0-", 5500000) {
+        .Some((s, e)) => {
+            assert s == 0
+            assert e == 2097151
+        },
+        .None => assert false,
+    }
+    // Explicit range clamped to file end
+    match parse_byte_range("bytes=100-9999", 500) {
+        .Some((s, e)) => {
+            assert s == 100
+            assert e == 499
+        },
+        .None => assert false,
+    }
+    // Out-of-bounds range returns None -> 416 Range Not Satisfiable
+    assert parse_byte_range("bytes=500-600", 500).is_none()
+    assert parse_byte_range("bytes=200-100", 500).is_none()
+    assert parse_byte_range("items=0-10", 500).is_none()
+}
+
+test "ocean HTTP request header parser and URL query decoder handle upload parameters" {
+    let raw_hdr = "POST /api/ocean/upload?slug=hero-video&title=CE-Net+Hero%20Loop&kind=video&scope=PublicOpenSource HTTP/1.1\r\nHost: ocean.mesh.ce\r\nContent-Type: video/mp4\r\nRange: bytes=0-1023\r\nX-Ocean-Actor: agent:cinema"
+    let body: Vec<u8> = [1, 2, 3, 4]
+    let parsed_opt = parse_http_header_block(raw_hdr, move body)
+    let .Some(req) = parsed_opt else {
+        assert false
+        return
+    }
+    assert req.method == "POST"
+    assert req.path == "/api/ocean/upload"
+    assert query_param(req.query, "slug") == "hero-video"
+    assert query_param(req.query, "title") == "CE-Net Hero Loop"
+    assert query_param(req.query, "kind") == "video"
+    assert req.actor_hdr == "agent:cinema"
+    assert req.range_hdr == "bytes=0-1023"
+    assert req.body_bytes.len() == 4
+}
+
+test "ocean slug re-upload updates CID and preserves original created_at_s" {
+    let st = empty_aggregator_state("did:ce:node:test")
+    let admin = test_admin_grant()
+    let r1 = ingest_asset(mut st, .Some(admin.clone()), UploadAssetReq {
+        slug: "all-work-status",
+        title: "All Work Status v1",
+        filename: "All-Work-Status.html",
+        kind: AssetKind.HtmlApp,
+        scope: OceanScope.PublicOpenSource,
+        host_node_did: "",
+        uploaded_by: "agent:ceo",
+        tags: ["status"],
+    }, std.bytes.of_str("<h1>v1</h1>").view_of(), 1000) catch {
+        _ => {
+            assert false
+            return
+        }
+    }
+
+    let r2 = ingest_asset(mut st, .Some(admin), UploadAssetReq {
+        slug: "all-work-status",
+        title: "All Work Status v2",
+        filename: "All-Work-Status.html",
+        kind: AssetKind.HtmlApp,
+        scope: OceanScope.PublicOpenSource,
+        host_node_did: "",
+        uploaded_by: "agent:ceo",
+        tags: ["status"],
+    }, std.bytes.of_str("<h1>v2 updated</h1>").view_of(), 2000) catch {
+        _ => {
+            assert false
+            return
+        }
+    }
+
+    assert st.assets.len() == 1
+    assert r1.cid != r2.cid
+    assert st.assets[0].created_at_s == 1000
+    assert st.assets[0].updated_at_s == 2000
+    assert st.assets[0].cid == r2.cid
+}
+
+test "ocean rejects unauthorized writes with missing, expired, or read-only grants" {
+    let st = empty_aggregator_state("did:ce:node:test")
+    let b = std.bytes.of_str("hello")
+    let req = UploadAssetReq {
+        slug: "denied-test",
+        title: "Denied",
+        filename: "a.txt",
+        kind: AssetKind.ProgressDoc,
+        scope: OceanScope.PublicOpenSource,
+        host_node_did: "",
+        uploaded_by: "anon",
+        tags: [],
+    }
+    assert (try ingest_asset(mut st, .None, req, b.view_of(), 100)).is_err()
+
+    let ro = test_org_reader_grant()
+    assert (try ingest_asset(mut st, .Some(ro), req, b.view_of(), 100)).is_err()
+
+    let exp = OceanGrant {
+        grant_id: "g-exp",
+        subject: "agent:old",
+        rights: [OceanRight.Index],
+        projects: [],
+        devices: [],
+        expires_at_s: 50,
+        revoked: false,
+    }
+    assert (try ingest_asset(mut st, .Some(exp), req, b.view_of(), 100)).is_err()
+}
+
+test "ocean zero-upload peer-filesystem share registers direct pointer via ce://trana with zero blob copy" {
+    let st = empty_aggregator_state("did:ce:node:peer-a")
+    let admin = test_admin_grant()
+    let b3 = blake3_hex("direct-peer-file-content")
+    let r = share_peer_pointer(mut st, .Some(admin.clone()), SharePointerReq {
+        slug: "showcase-direct",
+        title: "CE-Net Complete Brand & Video Showcase",
+        local_fs_path: "/srv/shared/CE-Net-Complete-Brand-And-Video-Showcase-2026-12-30.html",
+        origin_node: "peer-a",
+        host_node_did: "did:ce:node:peer-a",
+        kind: AssetKind.HtmlApp,
+        scope: OceanScope.PublicOpenSource,
+        blake3_hex: b3.clone(),
+        size_bytes: 36864,
+        owner_did: "did:ce:owner:operator",
+        peer_trana_uri: "",
+        tags: ["showcase", "brand"],
+        body_sample: "CE-Net obsidian phosphor amber showcase hosted directly from peer filesystem via ce://trana",
+    }, 1798594000) catch {
+        _ => {
+            assert false
+            return
+        }
+    }
+
+    assert r.ok
+    assert r.delivery_mode == "PeerFilesystemDirect"
+    assert r.blob_rel_path.is_empty()
+    assert r.origin_node == "peer-a"
+    assert r.required_cap == "trana.fs:read:peer-a:showcase-direct"
+    assert r.peer_trana_uri == "ce://trana/peer/peer-a/fs/showcase-direct"
+    assert r.trana_content_ref == "trana:cap:fs:peer-a:cid:ocean-$b3"
+    assert r.ce_uri == "ce://ocean/f/showcase-direct"
+
+    let h = build_agg_health(st)
+    assert h.architecture == "zero-upload-peer-filesystem-over-trana"
+    assert h.zero_upload_peer_assets == 1
+
+    let peer_hits = search_assets(st, .Some(admin), "peer-a", "peer-fs", false, 10, 1798594005)
+    assert peer_hits.total == 1
+    assert peer_hits.zero_upload_count == 1
+}
+
+test "ocean zero-upload peer-filesystem share fails closed on system and secret OS paths" {
+    let st = empty_aggregator_state("did:ce:node:peer-a")
+    let admin = test_admin_grant()
+    let b3 = blake3_hex("x")
+
+    let bad_etc = try share_peer_pointer(mut st, .Some(admin.clone()), SharePointerReq {
+        slug: "etc-passwd", title: "Etc", local_fs_path: "/etc/passwd",
+        origin_node: "peer-a", host_node_did: "", kind: AssetKind.ProgressDoc,
+        scope: OceanScope.PublicOpenSource, blake3_hex: b3.clone(), size_bytes: 100,
+        owner_did: "x", peer_trana_uri: "", tags: [], body_sample: "",
+    }, 100)
+    assert bad_etc.is_err()
+
+    let bad_ssh = try share_peer_pointer(mut st, .Some(admin.clone()), SharePointerReq {
+        slug: "ssh-key", title: "SSH", local_fs_path: "/home/user/.ssh/id_ed25519",
+        origin_node: "peer-a", host_node_did: "", kind: AssetKind.BinaryAsset,
+        scope: OceanScope.PrivateOwner, blake3_hex: b3.clone(), size_bytes: 100,
+        owner_did: "x", peer_trana_uri: "", tags: [], body_sample: "",
+    }, 100)
+    assert bad_ssh.is_err()
+
+    let bad_secret_body = try share_peer_pointer(mut st, .Some(admin), SharePointerReq {
+        slug: "clean-name", title: "Clean", local_fs_path: "/srv/shared/notes.md",
+        origin_node: "peer-a", host_node_did: "", kind: AssetKind.ProgressDoc,
+        scope: OceanScope.PublicOpenSource, blake3_hex: b3, size_bytes: 100,
+        owner_did: "x", peer_trana_uri: "", tags: [],
+        body_sample: "leaked key sk-proj-AbCdEfGhIjKlMnOpQrStUvWx",
+    }, 100)
+    assert bad_secret_body.is_err()
+    assert st.rejected_secrets == 3
+}

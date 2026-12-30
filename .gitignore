@@ -1,0 +1,9 @@
+.blood/
+.blood-store/
+.ce-ci-state.json
+.ce-ci-state.json.bak
+dist/
+bin/
+web/index.json
+*.bak
+*.tmp

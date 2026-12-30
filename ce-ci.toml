@@ -1,0 +1,67 @@
+schema_version = 1
+
+[pipeline]
+name = "ocean-blood-core"
+repo = "ce://git/ce-net/ocean-blood-core"
+default_branch = "main"
+submodules = false
+
+[shadow]
+mode = "native"
+github_workflows = []
+required_consecutive_matches = 0
+compare_artifacts = true
+
+[placement]
+require_host_room_admission = true
+exclude_runner_tags = ["light-only"]
+canary_verify_fraction = 0.25
+
+[jobs.manifest_check]
+name = "Validate ce-ci.toml & .cell metadata"
+arch = "x86_64"
+runner_tags = ["linux", "x86_64", "blood"]
+timeout_secs = 60
+min_free_disk_gb = 1
+min_free_ram_gb = 1
+capabilities = ["ci.run:execute", "git.repo:read"]
+
+[[jobs.manifest_check.steps]]
+id = "ce-ci-toml-validate"
+run = "python3 -c 'import tomllib; d=tomllib.load(open(\"ce-ci.toml\",\"rb\")); assert d[\"schema_version\"]==1 and d[\"pipeline\"][\"name\"]==\"ocean-blood-core\"; print(\"ce-ci.toml OK:\", len(d[\"jobs\"]), \"jobs\")'"
+
+[jobs.blood_quality]
+name = "Blood 0.0.26 Check, Lint, VM & Native Tests"
+arch = "x86_64"
+needs = ["manifest_check"]
+runner_tags = ["linux", "x86_64", "blood"]
+timeout_secs = 600
+min_free_disk_gb = 2
+min_free_ram_gb = 2
+capabilities = ["ci.run:execute", "git.repo:read"]
+
+[[jobs.blood_quality.steps]]
+id = "blood-check-lint"
+run = "blood check && blood lint"
+
+[[jobs.blood_quality.steps]]
+id = "blood-test-vm"
+run = "blood test --engine vm"
+
+[[jobs.blood_quality.steps]]
+id = "blood-test-native"
+run = "blood test --engine native"
+
+[jobs.release_build]
+name = "Pure Blood 0.0.26 Release Build & Live Smoke Verification"
+arch = "x86_64"
+needs = ["blood_quality"]
+runner_tags = ["linux", "x86_64", "blood"]
+timeout_secs = 600
+min_free_disk_gb = 2
+min_free_ram_gb = 2
+capabilities = ["ci.run:execute", "git.repo:read", "git.ci:status", "git.release:publish"]
+
+[[jobs.release_build.steps]]
+id = "blood-release-build"
+run = "blood build --release -o dist/ocean-blood-core && ./dist/ocean-blood-core health && sha256sum dist/ocean-blood-core"

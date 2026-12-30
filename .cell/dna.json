@@ -1,0 +1,44 @@
+{
+  "schema": "ce-dot/dna@1",
+  "id": "cell:ce.ocean@2.0.0",
+  "api": "ce.ocean",
+  "legacy_api": "ocean.core",
+  "version": "2.0.0",
+  "license": "MIT",
+  "runtime": "pure-blood-0.0.26",
+  "architecture": "zero-upload-peer-filesystem-over-trana",
+  "binary": "ocean-blood-core",
+  "route": "ce://ocean",
+  "legacy_route": "ce://ocean-core",
+  "protocol": "TRANA-CAP-CONTENT-1.0",
+  "trana_backend": "ce://trana",
+  "approve_uri": "ce://approve",
+  "builds_upon": "ocean.register@1",
+  "capabilities": [
+    "ce.ocean:health",
+    "ce.ocean:share",
+    "ce.ocean:index",
+    "ce.ocean:search",
+    "ce.ocean:read",
+    "ce.ocean:revoke",
+    "ce.ocean:trana_sync",
+    "ce.ocean:version"
+  ],
+  "passkey_locks": [
+    "Pay",
+    "SignLegal",
+    "PermanentDelete",
+    "ExternalSend"
+  ],
+  "security": {
+    "delivery_primary": "PeerFilesystemDirect (zero-upload direct peer filesystem access via ce://trana capabilities)",
+    "ce_scope_20": ["PublicOpenSource", "OrgInternal", "PrivateOwner"],
+    "secret_scanner_families": 10,
+    "path_traversal_guard": "fail-closed",
+    "os_secret_root_guard": "fail-closed (/etc, /proc, /sys, /.ssh, /.aws, /.gnupg, ce-scale caps/keys)",
+    "loopback_uri_guard": "fail-closed",
+    "content_addressing": "BLAKE3-256 (cid:ocean-<hex64>)",
+    "revocation": "instant signed RevocationTombstone -> 410 ContentRevoked",
+    "hard_purge": "403 PasskeyRequired (PermanentDelete -> ce://approve)"
+  }
+}

@@ -1,0 +1,167 @@
+namespace ocean_core
+
+priv fn ocean_endpoint_base() -> str needs { std.sys.Env } {
+    let custom = env_or("CE_OCEAN_ENDPOINT", "")
+    if !custom.is_empty() {
+        return custom
+    }
+    let router = env_or("CE_SCALE_ROUTER", "127.0.0.1:7780")
+    "http://$router/ce/ocean"
+}
+
+priv fn json_escape_str(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 8)
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 34 {
+            out.push_str("\\\"")
+        } else if b == 92 {
+            out.push_str("\\\\")
+        } else if b == 10 {
+            out.push_str("\\n")
+        } else if b == 13 {
+            out.push_str("\\r")
+        } else if b == 9 {
+            out.push_str("\\t")
+        } else if b < 32 {
+            out.push_byte(32)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    let dec: Option<str> = try out.to_str()
+    dec ?? ""
+}
+
+priv fn curl_json_post(url: str, json_body: str) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command("curl")
+    cmd.args = [
+        "-sS",
+        "-m",
+        "15",
+        "-X",
+        "POST",
+        "-H",
+        "Content-Type: application/json",
+        "--data-raw",
+        json_body.clone(),
+        url.clone(),
+    ]
+    cmd.timeout_ns = 15000000000
+    let out_opt: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    match out_opt {
+        .Some(o) => .Some(o.stdout),
+        .None => .None,
+    }
+}
+
+priv fn curl_get(url: str) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command("curl")
+    cmd.args = ["-sS", "-m", "15", url.clone()]
+    cmd.timeout_ns = 15000000000
+    let out_opt: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    match out_opt {
+        .Some(o) => .Some(o.stdout),
+        .None => .None,
+    }
+}
+
+/// Pure Blood 0.0.26 CLI dispatcher for zero-upload peer-filesystem operations against live ce://ocean.
+pub fn run_ocean_remote_cli(op: str, args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process } {
+    let base = ocean_endpoint_base()
+    if op == "agg-health" {
+        let resp = curl_get("$base/api/health") ?? "{\"ok\":false,\"error\":\"TransportError\"}"
+        emit("$resp\n")
+        return if resp.contains("\"ok\":true") { 0 } else { 1 }
+    }
+    if op == "trana-sync" {
+        let resp = curl_json_post("$base/api/ocean/trana-sync", "{}") ?? "{\"ok\":false,\"error\":\"TransportError\"}"
+        emit("$resp\n")
+        return if resp.contains("\"ok\":true") { 0 } else { 1 }
+    }
+    if op == "ls" || op == "find" {
+        let q = if op == "find" && args.len() >= 2 { args[1].clone() } else { "" }
+        let kind = "all"
+        let i: u64 = if op == "find" { 2 } else { 1 }
+        while i < args.len() {
+            if args[i] == "--kind" && i + 1 < args.len() {
+                kind = args[i + 1].clone()
+                i += 2
+            } else {
+                i += 1
+            }
+        }
+        let resp = curl_get("$base/api/ocean/search?q=$q&kind=$kind&limit=100") ?? "{\"ok\":false,\"error\":\"TransportError\"}"
+        emit("$resp\n")
+        return if resp.contains("\"ok\":true") { 0 } else { 1 }
+    }
+    if op == "share" {
+        if args.len() < 2 {
+            emit("{\"ok\":false,\"error\":\"UsageSharePath\"}\n")
+            return 2
+        }
+        let fs_path = args[1].clone()
+        let slug = ""
+        let title = ""
+        let kind = ""
+        let scope = "PublicOpenSource"
+        let node = env_or("CE_NODE_NAME", "peer-node")
+        let i: u64 = 2
+        while i < args.len() {
+            let a = args[i]
+            if a == "--slug" && i + 1 < args.len() {
+                slug = args[i + 1].clone()
+                i += 2
+            } else if a == "--title" && i + 1 < args.len() {
+                title = args[i + 1].clone()
+                i += 2
+            } else if a == "--kind" && i + 1 < args.len() {
+                kind = args[i + 1].clone()
+                i += 2
+            } else if a == "--scope" && i + 1 < args.len() {
+                scope = args[i + 1].clone()
+                i += 2
+            } else if a == "--node" && i + 1 < args.len() {
+                node = args[i + 1].clone()
+                i += 2
+            } else {
+                i += 1
+            }
+        }
+        let body = "{\"local_fs_path\":\"${json_escape_str(fs_path)}\",\"slug\":\"${json_escape_str(slug)}\",\"title\":\"${json_escape_str(title)}\",\"kind\":\"${json_escape_str(kind)}\",\"scope\":\"${json_escape_str(scope)}\",\"origin_node\":\"${json_escape_str(node)}\",\"tags\":[\"peer-fs\"]}"
+        let resp = curl_json_post("$base/api/ocean/share", body) ?? "{\"ok\":false,\"error\":\"TransportError\"}"
+        emit("$resp\n")
+        return if resp.contains("\"ok\":true") { 0 } else { 1 }
+    }
+    if op == "revoke" {
+        if args.len() < 2 {
+            emit("{\"ok\":false,\"error\":\"UsageRevokeTarget\"}\n")
+            return 2
+        }
+        let target = args[1].clone()
+        let reason = "revoked by operator"
+        let i: u64 = 2
+        while i < args.len() {
+            if args[i] == "--reason" && i + 1 < args.len() {
+                reason = args[i + 1].clone()
+                i += 2
+            } else {
+                i += 1
+            }
+        }
+        let is_cid = target.starts_with("cid:ocean-")
+        let cid_f = if is_cid { target.clone() } else { "" }
+        let slug_f = if is_cid { "" } else { target }
+        let body = "{\"cid\":\"${json_escape_str(cid_f)}\",\"slug\":\"${json_escape_str(slug_f)}\",\"reason\":\"${json_escape_str(reason)}\",\"revoked_by\":\"cli:blood\"}"
+        let resp = curl_json_post("$base/api/ocean/revoke", body) ?? "{\"ok\":false,\"error\":\"TransportError\"}"
+        emit("$resp\n")
+        return if resp.contains("\"ok\":true") { 0 } else { 1 }
+    }
+    if op == "open" {
+        let uri = if args.len() >= 2 { "ce://ocean/f/${args[1]}" } else { "ce://ocean" }
+        emit("$uri\n")
+        return 0
+    }
+    emit("{\"ok\":false,\"error\":\"UnknownCliOp\"}\n")
+    1
+}

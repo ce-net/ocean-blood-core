@@ -1,0 +1,395 @@
+namespace ocean_core
+
+test "ocean blood core indexes documents, rejects secrets, tracks versions, and ranks search" {
+    let idx = empty_index()
+    let g = OceanGrant {
+        grant_id: "g-ocean-1",
+        subject: "bot:accountant",
+        rights: [OceanRight.Index, OceanRight.Search],
+        projects: ["fortnox", "ops"],
+        devices: [],
+        expires_at_s: 9999999999,
+        revoked: false,
+    }
+    let d1 = DocEntry {
+        id: "doc:fortnox/a1",
+        kind: DocKind.Accounting,
+        project: "fortnox",
+        device: "node-alpha",
+        path: "/home/operator/dev/ops-situation/accounting-export/SIE4/2026/ExampleOrg_2026_SIE4.se",
+        title: "ExampleOrg_2026_SIE4.se",
+        tags: ["fortnox", "sie4", "2026"],
+        body_terms: [],
+        content_hash: "aaaa1111bbbb",
+        size_bytes: 40678,
+        seen_at_s: 100,
+    }
+    let r1 = try upsert_doc(mut idx, .Some(g.clone()), 100, move d1)
+    assert r1.is_ok()
+
+    // Update same path with new hash -> version ring records previous hash!
+    let d1_v2 = DocEntry {
+        id: "doc:fortnox/a1",
+        kind: DocKind.Accounting,
+        project: "fortnox",
+        device: "node-alpha",
+        path: "/home/operator/dev/ops-situation/accounting-export/SIE4/2026/ExampleOrg_2026_SIE4.se",
+        title: "ExampleOrg_2026_SIE4.se",
+        tags: ["fortnox", "sie4", "2026"],
+        body_terms: [],
+        content_hash: "cccc2222dddd",
+        size_bytes: 42000,
+        seen_at_s: 200,
+    }
+    let r2 = try upsert_doc(mut idx, .Some(g.clone()), 200, move d1_v2)
+    assert r2.is_ok()
+    assert idx.docs.len() == 1
+    assert idx.versions.len() == 2
+
+    // Secret path MUST fail closed!
+    let secret = DocEntry {
+        id: "doc:bad/1",
+        kind: DocKind.File,
+        project: "ops",
+        device: "node-alpha",
+        path: "/home/operator/.config/ce-mail/account.env",
+        title: "account.env",
+        tags: [],
+        body_terms: [],
+        content_hash: "deadbeef1234",
+        size_bytes: 120,
+        seen_at_s: 200,
+    }
+    let sec_res = try upsert_doc(mut idx, .Some(g.clone()), 200, move secret)
+    assert sec_res.is_err()
+    assert idx.rejected_secrets == 1
+
+    // Ranked search finds Fortnox SIE4
+    let .Ok(hits) = try search_docs(idx, .Some(g), SearchReq {
+        query: "fortnox sie4 2026",
+        project: "",
+        device: "",
+        limit: 10,
+    }, 300) else {
+        assert false
+        return
+    }
+    assert hits.total == 1
+    assert hits.hits[0].entry.project == "fortnox"
+}
+
+test "ocean capability gate refuses missing and cross-project grants" {
+    let idx = empty_index()
+    let denied = try search_docs(idx, .None, SearchReq { query: "tax", project: "", device: "", limit: 5 }, 100)
+    assert denied.is_err()
+
+    let scoped = OceanGrant {
+        grant_id: "g-scoped",
+        subject: "bot:helper",
+        rights: [OceanRight.Search],
+        projects: ["fortnox", "ops"],
+        devices: ["debian"],
+        expires_at_s: 500,
+        revoked: false,
+    }
+    let wrong_proj = try search_docs(idx, .Some(scoped), SearchReq { query: "tax", project: "vitruvian", device: "debian", limit: 5 }, 100)
+    assert wrong_proj.is_err()
+}
+
+test "P07-01 blake3-256 content addressing is deterministic 64-hex" {
+    let h1 = blake3_hex("ocean-core-cid-test")
+    let h2 = blake3_hex("ocean-core-cid-test")
+    let h3 = blake3_hex("ocean-core-cid-test-v2")
+    assert h1.len() == 64
+    assert h1 == h2
+    assert h1 != h3
+    assert blake3_short12("ocean-core-cid-test").len() == 12
+}
+
+test "P07-02 content-body secret scanner rejects live key/token patterns fail-closed" {
+    assert contains_secret_content("-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjE=")
+    assert contains_secret_content("token = ghp_1234567890abcdef1234")
+    assert contains_secret_content("key = sk_live_abcd1234efgh5678")
+    assert contains_secret_content("aws = AKIAIOSFODNN7EXAMPLE")
+    assert contains_secret_content("google = AIzaSyDummyKeyValue1234567")
+    assert !contains_secret_content("# Ocean Core Spec\nScanner watches for ghp_ and AKIA prefixes in code.")
+}
+
+test "P07-15 & P07-09 CE-SCOPE-20 visibility ACL hides ClientRestricted & OwnerPrivate docs from OrgInternal grants" {
+    let idx = empty_index()
+    let admin = OceanGrant {
+        grant_id: "g-admin",
+        subject: "bot:ocean-librarian",
+        rights: [OceanRight.Admin],
+        projects: [],
+        devices: [],
+        expires_at_s: 9999999999,
+        revoked: false,
+    }
+    let _ = try upsert_doc(mut idx, .Some(admin.clone()), 100, DocEntry {
+        id: "doc:client-alpha/c1",
+        kind: DocKind.Doc,
+        project: "client-alpha",
+        device: "node-alpha",
+        path: "/home/operator/dev/client-alpha/docs/spec.md",
+        title: "spec.md",
+        tags: ["client-alpha", "spec"],
+        body_terms: [],
+        content_hash: blake3_hex("client-alpha-spec"),
+        size_bytes: 10,
+        seen_at_s: 100,
+    })
+    let _ = try upsert_doc(mut idx, .Some(admin.clone()), 100, DocEntry {
+        id: "doc:agent-results/a1",
+        kind: DocKind.Doc,
+        project: "agent-results",
+        device: "node-alpha",
+        path: "/home/operator/ce-files/Agent-Results/spec.md",
+        title: "spec.md",
+        tags: ["agent-results", "spec"],
+        body_terms: [],
+        content_hash: blake3_hex("org-spec"),
+        size_bytes: 8,
+        seen_at_s: 100,
+    })
+    assert project_visibility("client-alpha") == "ClientRestricted"
+    assert project_visibility("fortnox") == "OwnerPrivate"
+    assert project_visibility("agent-results") == "OrgInternal"
+
+    let org_grant = OceanGrant {
+        grant_id: "g-org",
+        subject: "bot:helper",
+        rights: [OceanRight.Search, OceanRight.Read],
+        projects: [],
+        devices: [],
+        expires_at_s: 9999999999,
+        revoked: false,
+    }
+    let .Ok(hits) = try search_docs(idx, .Some(org_grant.clone()), SearchReq {
+        query: "spec",
+        project: "",
+        device: "",
+        limit: 10,
+    }, 200) else {
+        assert false
+        return
+    }
+    assert hits.total == 1
+    assert hits.hits[0].entry.project == "agent-results"
+
+    let denied_get = try get_doc_entry(idx, .Some(org_grant), "doc:client-alpha/c1", 200)
+    assert denied_get.is_err()
+
+    let ct_grant = OceanGrant {
+        grant_id: "g-client-alpha",
+        subject: "bot:sales-comms",
+        rights: [OceanRight.Search, OceanRight.Read],
+        projects: ["client-alpha"],
+        devices: [],
+        expires_at_s: 9999999999,
+        revoked: false,
+    }
+    let ok_get = try get_doc_entry(idx, .Some(ct_grant), "doc:client-alpha/c1", 200)
+    assert ok_get.is_ok()
+}
+
+test "P07-07 multi-device fork detection preserves diverging versions and flags conflict=true" {
+    let idx = empty_index()
+    let admin = OceanGrant {
+        grant_id: "g-admin-fork",
+        subject: "bot:ocean-librarian",
+        rights: [OceanRight.Admin],
+        projects: [],
+        devices: [],
+        expires_at_s: 9999999999,
+        revoked: false,
+    }
+    let _ = try upsert_doc(mut idx, .Some(admin.clone()), 100, DocEntry {
+        id: "doc:ideas-400/d1",
+        kind: DocKind.Doc,
+        project: "ideas-400",
+        device: "node-alpha",
+        path: "/home/operator/ce-files/Agent-Results/ideas/07-ocean-core.md",
+        title: "07-ocean-core.md",
+        tags: ["ideas-400", "node-alpha"],
+        body_terms: [],
+        content_hash: blake3_hex("version-from-alpha"),
+        size_bytes: 19,
+        seen_at_s: 100,
+    })
+    let _ = try upsert_doc(mut idx, .Some(admin.clone()), 101, DocEntry {
+        id: "doc:ideas-400/f1",
+        kind: DocKind.Doc,
+        project: "ideas-400",
+        device: "node-peer",
+        path: "/home/operator/ce-files/Agent-Results/ideas/07-ocean-core.md",
+        title: "07-ocean-core.md",
+        tags: ["ideas-400", "node-peer"],
+        body_terms: [],
+        content_hash: blake3_hex("version-from-peer-diverged"),
+        size_bytes: 26,
+        seen_at_s: 101,
+    })
+    let _ = try upsert_doc(mut idx, .Some(admin.clone()), 102, DocEntry {
+        id: "doc:ideas-400/d2",
+        kind: DocKind.Doc,
+        project: "ideas-400",
+        device: "node-alpha",
+        path: "/home/operator/ce-files/Agent-Results/ideas/13-ce-memory-graph.md",
+        title: "13-ce-memory-graph.md",
+        tags: ["ideas-400", "node-alpha"],
+        body_terms: [],
+        content_hash: blake3_hex("identical-body"),
+        size_bytes: 14,
+        seen_at_s: 102,
+    })
+    let _ = try upsert_doc(mut idx, .Some(admin.clone()), 103, DocEntry {
+        id: "doc:ideas-400/f2",
+        kind: DocKind.Doc,
+        project: "ideas-400",
+        device: "node-peer",
+        path: "/home/operator/ce-files/Agent-Results/ideas/13-ce-memory-graph.md",
+        title: "13-ce-memory-graph.md",
+        tags: ["ideas-400", "node-peer"],
+        body_terms: [],
+        content_hash: blake3_hex("identical-body"),
+        size_bytes: 14,
+        seen_at_s: 103,
+    })
+    assert idx.docs.len() == 4
+    let .Ok(res) = try detect_forks(idx, .Some(admin), 200) else {
+        assert false
+        return
+    }
+    assert res.ok
+    assert res.total_forks == 1
+    assert res.forks[0].conflict
+    assert res.forks[0].title == "ce-files/Agent-Results/ideas/07-ocean-core.md"
+    assert res.forks[0].device_a == "node-alpha"
+    assert res.forks[0].device_b == "node-peer"
+}
+
+test "P07-04 wave 1 multi-word queries return ranked partial-match hits instead of zero recall" {
+    let idx = empty_index()
+    let admin = OceanGrant {
+        grant_id: "g-admin-p0704",
+        subject: "bot:ocean-librarian",
+        rights: [OceanRight.Admin],
+        projects: [],
+        devices: [],
+        expires_at_s: 9999999999,
+        revoked: false,
+    }
+    let _ = try upsert_doc(mut idx, .Some(admin.clone()), 100, DocEntry {
+        id: "doc:agent-results/olp",
+        kind: DocKind.Doc,
+        project: "agent-results",
+        device: "node-alpha",
+        path: "/home/operator/ce-files/Agent-Results/Ocean-Librarian-Progress.md",
+        title: "Ocean-Librarian-Progress.md",
+        tags: ["agent-results", "node-alpha"],
+        body_terms: [],
+        content_hash: blake3_hex("olp"),
+        size_bytes: 5387,
+        seen_at_s: 100,
+    })
+    // Live baseline f(x0): this exact query returned 0 hits pre-P07-04-w1 (strict AND on metadata).
+    let .Ok(hits) = try search_docs(idx, .Some(admin.clone()), SearchReq {
+        query: "ocean memory replication peer-node",
+        project: "",
+        device: "",
+        limit: 10,
+    }, 200) else {
+        assert false
+        return
+    }
+    assert hits.total == 1
+    assert hits.hits[0].entry.title == "Ocean-Librarian-Progress.md"
+
+    // Stopword guard: a pure noise query must not match everything.
+    let .Ok(sw) = try search_docs(idx, .Some(admin.clone()), SearchReq {
+        query: "the and of",
+        project: "",
+        device: "",
+        limit: 10,
+    }, 200) else {
+        assert false
+        return
+    }
+    assert sw.total == 0
+
+    // Ranking: doc covering more terms still outranks a single-term partial match.
+    let .Ok(hits2) = try search_docs(idx, .Some(admin), SearchReq {
+        query: "librarian progress alpha",
+        project: "",
+        device: "",
+        limit: 10,
+    }, 200) else {
+        assert false
+        return
+    }
+    assert hits2.total == 1
+    assert score_doc(hits2.hits[0].entry, rank_terms("librarian progress alpha")) >= 5 + 3
+}
+
+test "P07-04 wave 2 IDF-weighted BM25 + body_terms ranks rare multi-term body hits #1" {
+    let idx = empty_index()
+    let admin = OceanGrant {
+        grant_id: "g-bm25",
+        subject: "bot:ocean-librarian",
+        rights: [OceanRight.Admin],
+        projects: [],
+        devices: [],
+        expires_at_s: 9999999999,
+        revoked: false,
+    }
+    let _ = try upsert_doc(mut idx, .Some(admin.clone()), 100, DocEntry {
+        id: "doc:agent-results/cf1",
+        kind: DocKind.Doc,
+        project: "agent-results",
+        device: "node-alpha",
+        path: "/home/operator/ce-files/Agent-Results/Content-Factory-Progress.md",
+        title: "Content-Factory-Progress.md",
+        tags: ["agent-results", "node-alpha", "blake3"],
+        body_terms: extract_body_terms("Video production pipeline stages and studio rendering."),
+        content_hash: blake3_hex("cf1"),
+        size_bytes: 54,
+        seen_at_s: 100,
+    })
+    let _ = try upsert_doc(mut idx, .Some(admin.clone()), 101, DocEntry {
+        id: "doc:ideas-400/oc7",
+        kind: DocKind.Doc,
+        project: "ideas-400",
+        device: "node-alpha",
+        path: "/home/operator/ce-files/Agent-Results/ideas/07-ocean-core.md",
+        title: "07-ocean-core.md",
+        tags: ["ideas-400", "debian", "blake3"],
+        body_terms: extract_body_terms("Upgrade FNV-1a to BLAKE3-256 content-body secret scanner complementing path guard and untrusted envelope."),
+        content_hash: blake3_hex("oc7"),
+        size_bytes: 105,
+        seen_at_s: 101,
+    })
+    let .Ok(hits) = try search_docs(idx, .Some(admin.clone()), SearchReq {
+        query: "BLAKE3 content-body secret scanner",
+        project: "",
+        device: "",
+        limit: 5,
+    }, 200) else {
+        assert false
+        return
+    }
+    assert hits.total >= 1
+    assert hits.hits[0].entry.title == "07-ocean-core.md"
+
+    let .Ok(body_only) = try search_docs(idx, .Some(admin), SearchReq {
+        query: "complementing envelope",
+        project: "",
+        device: "",
+        limit: 5,
+    }, 200) else {
+        assert false
+        return
+    }
+    assert body_only.total == 1
+    assert body_only.hits[0].entry.title == "07-ocean-core.md"
+}

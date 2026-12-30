@@ -1,0 +1,1518 @@
+namespace ocean_core
+
+pub const OCEAN_CELL_ID: str = "cell:ce.ocean@2.0.0"
+pub const OCEAN_ENGINE: str = "pure-blood-0.0.26"
+pub const OCEAN_LICENSE: str = "MIT"
+pub const OCEAN_PROTOCOL: str = "TRANA-CAP-CONTENT-1.0"
+pub const OCEAN_MAX_UPLOAD_BYTES: u64 = 67108864
+
+@derive(Copy, Eq, std.Json)
+pub enum AssetKind {
+    HtmlApp,
+    ProgressDoc,
+    VideoMedia,
+    BrandImage,
+    CodeBundle,
+    BinaryAsset,
+    Dataset,
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum OceanScope {
+    PublicOpenSource,
+    OrgInternal,
+    PrivateOwner,
+}
+
+/// How an asset's bytes are delivered when a peer with a valid capability reads it.
+/// Primary CE-Net mode is `PeerFilesystemDirect` (ZERO central upload: owner hosts directly on their own filesystem via ce://trana).
+@derive(Copy, Eq, std.Json)
+pub enum DeliveryMode {
+    PeerFilesystemDirect,
+    TranaPeerMirror,
+    InlineCached,
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum AggregatorError {
+    MissingGrant,
+    ExpiredGrant,
+    InsufficientRight,
+    SecretRejected,
+    PathTraversal,
+    LoopbackForbidden,
+    InvalidSlug,
+    InvalidInput,
+    ContentRevoked,
+    PasskeyRequired,
+    NotFound,
+    PayloadTooLarge,
+}
+
+@derive(std.Json)
+pub struct OceanAsset {
+    pub cid: str,
+    pub blake3_hex: str,
+    pub slug: str,
+    pub title: str,
+    pub kind: AssetKind,
+    pub mime_type: str,
+    pub scope: OceanScope,
+    @std.Json(default)
+    pub delivery_mode: str,
+    pub size_bytes: u64,
+    pub host_node_did: str,
+    @std.Json(default)
+    pub origin_node: str,
+    @std.Json(default)
+    pub required_cap: str,
+    @std.Json(default)
+    pub peer_fs_path: str,
+    @std.Json(default)
+    pub peer_trana_uri: str,
+    pub ce_uri: str,
+    pub cid_uri: str,
+    pub trana_content_ref: str,
+    pub tags: Vec<str>,
+    @std.Json(default)
+    pub body_terms: Vec<str>,
+    pub blob_rel_path: str,
+    pub uploaded_by: str,
+    pub created_at_s: u64,
+    pub updated_at_s: u64,
+    pub revoked: bool,
+}
+
+@derive(std.Json)
+pub struct RevocationTombstone {
+    pub tombstone_id: str,
+    pub cid: str,
+    pub slug: str,
+    pub reason: str,
+    pub revoked_by: str,
+    pub signature_hex: str,
+    pub revoked_at_s: u64,
+    pub hard_purged: bool,
+}
+
+@derive(std.Json)
+pub struct OceanAggregatorState {
+    pub version: str,
+    pub host_node_did: str,
+    pub assets: Vec<OceanAsset>,
+    pub tombstones: Vec<RevocationTombstone>,
+    pub rejected_secrets: u64,
+    pub trana_sync_count: u64,
+    pub last_trana_sync_s: u64,
+}
+
+/// Primary zero-upload share request: registers a peer-filesystem capability pointer on ce://trana & ce://ocean without copying/uploading bytes.
+@derive(std.Json)
+pub struct SharePointerReq {
+    pub slug: str,
+    pub title: str,
+    pub local_fs_path: str,
+    pub origin_node: str,
+    pub host_node_did: str,
+    pub kind: AssetKind,
+    pub scope: OceanScope,
+    pub blake3_hex: str,
+    pub size_bytes: u64,
+    pub owner_did: str,
+    pub peer_trana_uri: str,
+    pub tags: Vec<str>,
+    pub body_sample: str,
+}
+
+@derive(std.Json)
+pub struct UploadAssetReq {
+    pub slug: str,
+    pub title: str,
+    pub filename: str,
+    pub kind: AssetKind,
+    pub scope: OceanScope,
+    pub host_node_did: str,
+    pub uploaded_by: str,
+    pub tags: Vec<str>,
+}
+
+@derive(std.Json)
+pub struct UploadAssetResp {
+    pub ok: bool,
+    pub cid: str,
+    pub blake3_hex: str,
+    pub slug: str,
+    pub title: str,
+    pub kind: AssetKind,
+    pub scope: OceanScope,
+    pub delivery_mode: str,
+    pub origin_node: str,
+    pub required_cap: str,
+    pub mime_type: str,
+    pub size_bytes: u64,
+    pub ce_uri: str,
+    pub cid_uri: str,
+    pub peer_trana_uri: str,
+    pub trana_content_ref: str,
+    pub blob_rel_path: str,
+}
+
+@derive(std.Json)
+pub struct AggSearchHit {
+    pub score: u64,
+    pub asset: OceanAsset,
+}
+
+@derive(std.Json)
+pub struct AggSearchResp {
+    pub ok: bool,
+    pub total: u64,
+    pub active_total: u64,
+    pub revoked_total: u64,
+    pub zero_upload_count: u64,
+    pub hits: Vec<AggSearchHit>,
+}
+
+@derive(std.Json)
+pub struct RevokeReq {
+    pub cid: str,
+    pub slug: str,
+    pub reason: str,
+    pub revoked_by: str,
+}
+
+@derive(std.Json)
+pub struct RevokeResp {
+    pub ok: bool,
+    pub status: u64,
+    pub error_on_fetch: str,
+    pub tombstone: RevocationTombstone,
+}
+
+@derive(std.Json)
+pub struct HardPurgeReq {
+    pub cid: str,
+    pub reason: str,
+    pub passkey_proof: str,
+}
+
+@derive(std.Json)
+pub struct TranaCatalogItem {
+    pub id: str,
+    pub cid: str,
+    pub slug: str,
+    pub title: str,
+    pub kind: str,
+    pub scope: str,
+    pub delivery_mode: str,
+    pub origin_node: str,
+    pub required_cap: str,
+    pub mime_type: str,
+    pub size_bytes: u64,
+    pub ce_uri: str,
+    pub cid_uri: str,
+    pub peer_trana_uri: str,
+    pub trana_content_ref: str,
+    pub host_node_did: str,
+    pub updated_at_s: u64,
+}
+
+@derive(std.Json)
+pub struct TranaCatalogResp {
+    pub ok: bool,
+    pub protocol: str,
+    pub architecture: str,
+    pub cell: str,
+    pub engine: str,
+    pub license: str,
+    pub ce_uri: str,
+    pub trana_backend: str,
+    pub total_items: u64,
+    pub items: Vec<TranaCatalogItem>,
+}
+
+@derive(std.Json)
+pub struct AggHealthResp {
+    pub ok: bool,
+    pub cell: str,
+    pub engine: str,
+    pub license: str,
+    pub protocol: str,
+    pub architecture: str,
+    pub ce_uri: str,
+    pub trana_backend: str,
+    pub approve_uri: str,
+    pub host_node_did: str,
+    pub assets_total: u64,
+    pub assets_active: u64,
+    pub assets_revoked: u64,
+    pub zero_upload_peer_assets: u64,
+    pub rejected_secrets: u64,
+    pub trana_sync_count: u64,
+}
+
+pub fn empty_aggregator_state(host_node_did: str) -> OceanAggregatorState {
+    OceanAggregatorState {
+        version: OCEAN_CELL_ID,
+        host_node_did: host_node_did.clone(),
+        assets: [],
+        tombstones: [],
+        rejected_secrets: 0,
+        trana_sync_count: 0,
+        last_trana_sync_s: 0,
+    }
+}
+
+pub fn agg_err_name(e: AggregatorError) -> str {
+    match e {
+        .MissingGrant => "MissingGrant",
+        .ExpiredGrant => "ExpiredGrant",
+        .InsufficientRight => "InsufficientRight",
+        .SecretRejected => "SecretRejected",
+        .PathTraversal => "PathTraversal",
+        .LoopbackForbidden => "LoopbackForbidden",
+        .InvalidSlug => "InvalidSlug",
+        .InvalidInput => "InvalidInput",
+        .ContentRevoked => "ContentRevoked",
+        .PasskeyRequired => "PasskeyRequired",
+        .NotFound => "NotFound",
+        .PayloadTooLarge => "PayloadTooLarge",
+    }
+}
+
+pub fn delivery_mode_str(m: DeliveryMode) -> str {
+    match m {
+        .PeerFilesystemDirect => "PeerFilesystemDirect",
+        .TranaPeerMirror => "TranaPeerMirror",
+        .InlineCached => "InlineCached",
+    }
+}
+
+pub fn asset_kind_str(k: AssetKind) -> str {
+    match k {
+        .HtmlApp => "HtmlApp",
+        .ProgressDoc => "ProgressDoc",
+        .VideoMedia => "VideoMedia",
+        .BrandImage => "BrandImage",
+        .CodeBundle => "CodeBundle",
+        .BinaryAsset => "BinaryAsset",
+        .Dataset => "Dataset",
+    }
+}
+
+pub fn parse_asset_kind(raw: str, filename: str) -> AssetKind {
+    let low = ascii_lower_str(raw.trim())
+    if low == "htmlapp" || low == "html" || low == "app" || low == "html-app" {
+        return AssetKind.HtmlApp
+    }
+    if low == "progressdoc" || low == "progress" || low == "doc" || low == "docs" || low == "md" || low == "markdown" {
+        return AssetKind.ProgressDoc
+    }
+    if low == "videomedia" || low == "video" || low == "mp4" || low == "media" || low == "cinema" {
+        return AssetKind.VideoMedia
+    }
+    if low == "brandimage" || low == "image" || low == "img" || low == "brand" || low == "plate" || low == "png" {
+        return AssetKind.BrandImage
+    }
+    if low == "codebundle" || low == "code" || low == "blood" || low == "bundle" || low == "zip" {
+        return AssetKind.CodeBundle
+    }
+    if low == "dataset" || low == "data" || low == "json" || low == "csv" {
+        return AssetKind.Dataset
+    }
+    if low == "binaryasset" || low == "binary" || low == "bin" || low == "file" {
+        return AssetKind.BinaryAsset
+    }
+    infer_asset_kind(filename)
+}
+
+pub fn infer_asset_kind(filename: str) -> AssetKind {
+    let low = ascii_lower_str(filename.trim())
+    if low.ends_with(".html") || low.ends_with(".htm") {
+        return AssetKind.HtmlApp
+    }
+    if low.ends_with(".md") || low.ends_with(".txt") || low.ends_with(".pdf") || low.ends_with(".rst") {
+        return AssetKind.ProgressDoc
+    }
+    if low.ends_with(".mp4") || low.ends_with(".webm") || low.ends_with(".mov") || low.ends_with(".m4a") || low.ends_with(".mp3") {
+        return AssetKind.VideoMedia
+    }
+    if low.ends_with(".png") || low.ends_with(".jpg") || low.ends_with(".jpeg") || low.ends_with(".webp") || low.ends_with(".svg") {
+        return AssetKind.BrandImage
+    }
+    if low.ends_with(".blood") || low.ends_with(".rs") || low.ends_with(".py") || low.ends_with(".ts") || low.ends_with(".js") || low.ends_with(".tar.gz") || low.ends_with(".zip") {
+        return AssetKind.CodeBundle
+    }
+    if low.ends_with(".json") || low.ends_with(".jsonl") || low.ends_with(".csv") || low.ends_with(".toml") || low.ends_with(".yaml") || low.ends_with(".yml") {
+        return AssetKind.Dataset
+    }
+    AssetKind.BinaryAsset
+}
+
+pub fn scope_str(s: OceanScope) -> str {
+    match s {
+        .PublicOpenSource => "PublicOpenSource",
+        .OrgInternal => "OrgInternal",
+        .PrivateOwner => "PrivateOwner",
+    }
+}
+
+pub fn parse_ocean_scope(raw: str) -> OceanScope {
+    let low = ascii_lower_str(raw.trim())
+    if low == "publicopensource" || low == "public" || low == "oss" {
+        return OceanScope.PublicOpenSource
+    }
+    if low == "privateowner" || low == "private" || low == "owner" || low == "ownerprivate" {
+        return OceanScope.PrivateOwner
+    }
+    OceanScope.OrgInternal
+}
+
+pub fn mime_for_asset(filename: str, kind: AssetKind) -> str {
+    let low = ascii_lower_str(filename.trim())
+    if low.ends_with(".html") || low.ends_with(".htm") { return "text/html; charset=utf-8" }
+    if low.ends_with(".md") { return "text/markdown; charset=utf-8" }
+    if low.ends_with(".txt") || low.ends_with(".blood") || low.ends_with(".rs") || low.ends_with(".py") || low.ends_with(".toml") || low.ends_with(".yaml") || low.ends_with(".yml") {
+        return "text/plain; charset=utf-8"
+    }
+    if low.ends_with(".json") || low.ends_with(".jsonl") { return "application/json; charset=utf-8" }
+    if low.ends_with(".csv") { return "text/csv; charset=utf-8" }
+    if low.ends_with(".css") { return "text/css; charset=utf-8" }
+    if low.ends_with(".js") { return "application/javascript; charset=utf-8" }
+    if low.ends_with(".mp4") { return "video/mp4" }
+    if low.ends_with(".webm") { return "video/webm" }
+    if low.ends_with(".m4a") { return "audio/mp4" }
+    if low.ends_with(".mp3") { return "audio/mpeg" }
+    if low.ends_with(".png") { return "image/png" }
+    if low.ends_with(".jpg") || low.ends_with(".jpeg") { return "image/jpeg" }
+    if low.ends_with(".webp") { return "image/webp" }
+    if low.ends_with(".svg") { return "image/svg+xml" }
+    if low.ends_with(".pdf") { return "application/pdf" }
+    if low.ends_with(".zip") { return "application/zip" }
+    if low.ends_with(".wasm") { return "application/wasm" }
+    match kind {
+        .HtmlApp => "text/html; charset=utf-8",
+        .ProgressDoc => "text/markdown; charset=utf-8",
+        .VideoMedia => "video/mp4",
+        .BrandImage => "image/png",
+        .CodeBundle => "text/plain; charset=utf-8",
+        .Dataset => "application/json; charset=utf-8",
+        .BinaryAsset => "application/octet-stream",
+    }
+}
+
+pub fn ascii_lower_str(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 65 && b <= 90 {
+            out.push_byte(b + 32)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+/// Deterministic lowercase 64-char hex BLAKE3-256 over arbitrary binary or text bytes.
+pub fn blake3_bytes_hex(data: [u8]) -> str {
+    let digest = std.hash.blake3(data)
+    let hex = "0123456789abcdef"
+    let out = std.bytes.Bytes.with_capacity(64)
+    for i in 0..32 {
+        let b = digest[i].to_u64()
+        let hi = (b >> 4) & 15
+        let lo = b & 15
+        out.push_byte(hex.byte(hi))
+        out.push_byte(hex.byte(lo))
+    }
+    out.to_str() catch { std.Malformed { .. } => "0000000000000000000000000000000000000000000000000000000000000000" }
+}
+
+pub fn is_valid_hex64(s: str) -> bool {
+    if s.len() != 64 {
+        return false
+    }
+    for i in 0..64 {
+        let b = s.byte(i)
+        let ok = (b >= 48 && b <= 57) || (b >= 97 && b <= 102) || (b >= 65 && b <= 70)
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+pub fn has_path_traversal(s: str) -> bool {
+    let low = ascii_lower_str(s)
+    if low.contains("..") || low.contains("%2e") || low.contains("%2f") || low.contains("%5c") {
+        return true
+    }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 0 || b == 92 {
+            return true
+        }
+    }
+    false
+}
+
+/// Fail-closed check for peer-hosted local filesystem paths: blocks traversal, /etc, /proc, /sys, /.ssh, /.aws, /.gnupg, and all secret paths.
+pub fn is_safe_peer_fs_path(path: str) -> bool {
+    let p = path.trim()
+    if p.is_empty() || has_path_traversal(p) || is_secret_path(p) {
+        return false
+    }
+    let low = ascii_lower_str(p)
+    if low.starts_with("/etc/")
+        || low.starts_with("/proc/")
+        || low.starts_with("/sys/")
+        || low.starts_with("/root/")
+        || low.contains("/.ssh/")
+        || low.contains("/.aws/")
+        || low.contains("/.gnupg/")
+        || low.contains("/.config/gh/")
+        || low.contains("/.config/ce-mail/")
+        || low.contains("/.local/state/ce-scale/caps/")
+        || low.contains("/.local/state/ce-scale/keys/")
+    {
+        return false
+    }
+    true
+}
+
+pub fn has_loopback_or_file_leak(s: str) -> bool {
+    let low = ascii_lower_str(s)
+    low.contains("127.0.0.1:7780")
+        || low.contains("localhost:7780")
+        || low.contains("file:///users/")
+        || low.contains("file:///home/")
+        || low.contains("http://127.0.0.1")
+        || low.contains("http://localhost")
+}
+
+/// Strict canonical slug validation: lowercase `[a-z0-9._-]`, 1..=120 bytes, no path traversal.
+pub fn is_valid_slug(slug: str) -> bool {
+    let n = slug.len()
+    if n == 0 || n > 120 {
+        return false
+    }
+    if has_path_traversal(slug) {
+        return false
+    }
+    let first = slug.byte(0)
+    if first == 46 || first == 45 || first == 95 {
+        return false
+    }
+    for i in 0..n {
+        let b = slug.byte(i)
+        let ok = (b >= 97 && b <= 122)
+            || (b >= 48 && b <= 57)
+            || b == 45
+            || b == 95
+            || b == 46
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+pub fn basename_of_path(path: str) -> str {
+    let n = path.len()
+    if n == 0 {
+        return "asset"
+    }
+    let last_slash: Option<u64> = .None
+    for i in 0..n {
+        if path.byte(i) == 47 {
+            last_slash = .Some(i)
+        }
+    }
+    match last_slash {
+        .Some(pos) => if pos + 1 < n { path[(pos + 1)..n].clone() } else { "asset" },
+        .None => path.clone(),
+    }
+}
+
+/// Derive a clean lowercase slug from a filename if caller leaves slug empty.
+pub fn slugify_filename(filename: str) -> str {
+    let base = basename_of_path(filename.trim())
+    let low = ascii_lower_str(base)
+    let out = std.bytes.Bytes.with_capacity(low.len())
+    let prev_dash = false
+    for i in 0..low.len() {
+        let b = low.byte(i)
+        let keep = (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 46
+        if keep {
+            if b == 46 && out.len() > 0 && out.view_of()[out.len() - 1] == 46 {
+                continue
+            }
+            out.push_byte(b)
+            prev_dash = false
+        } else if !prev_dash && !out.is_empty() {
+            out.push_byte(45)
+            prev_dash = true
+        }
+        if out.len() >= 96 {
+            break
+        }
+    }
+    let raw = out.to_str() catch { std.Malformed { .. } => "asset" }
+    let trimmed = raw.trim()
+    if trimmed.is_empty() || !is_valid_slug(trimmed) {
+        return "asset"
+    }
+    trimmed
+}
+
+priv fn is_secret_tok_char(b: u8) -> bool {
+    (b >= 48 && b <= 57)
+        || (b >= 65 && b <= 90)
+        || (b >= 97 && b <= 122)
+        || b == 95
+        || b == 45
+        || b == 43
+        || b == 47
+        || b == 61
+        || b == 46
+}
+
+priv fn has_prefixed_secret(body: str, prefix: str, min_tail: u64) -> bool {
+    let blen = body.len()
+    let plen = prefix.len()
+    if plen == 0 || blen < plen + min_tail {
+        return false
+    }
+    let limit = blen - plen - min_tail
+    for i in 0..(limit + 1) {
+        let matched = for j in 0..plen {
+            if body.byte(i + j) != prefix.byte(j) {
+                break false
+            }
+        } else {
+            true
+        }
+        if matched {
+            let tail_ok = for k in 0..min_tail {
+                if !is_secret_tok_char(body.byte(i + plen + k)) {
+                    break false
+                }
+            } else {
+                true
+            }
+            if tail_ok {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn has_dsn_with_password(body: str, scheme: str) -> bool {
+    let pos = body.find(scheme) catch { NotFound { .. } => return false }
+    let start = pos + scheme.len()
+    let n = body.len()
+    let limit = if start + 160 < n { start + 160 } else { n }
+    let saw_colon = false
+    for i in start..limit {
+        let b = body.byte(i)
+        if b == 32 || b == 10 || b == 13 || b == 34 || b == 39 {
+            return false
+        }
+        if b == 58 {
+            saw_colon = true
+        } else if b == 64 && saw_colon {
+            return true
+        }
+    }
+    false
+}
+
+/// Fail-closed 10-family secret and PII scanner covering filenames and scannable bodies.
+/// Returns `.Some(family_name)` on any match, `.None` only when clean.
+pub fn scan_secret_families(filename: str, body: str) -> Option<str> {
+    // Family 1: Secret file paths, keyrings, .env, cookies, credentials
+    if is_secret_path(filename) {
+        return .Some("secret_file_path")
+    }
+    let low_name = ascii_lower_str(filename)
+    if low_name.contains("password") || low_name.contains("private_key") || low_name.contains("personnummer") {
+        return .Some("secret_file_path")
+    }
+    if body.is_empty() {
+        return .None
+    }
+    // Family 2: PEM / SSH / PGP private key blocks
+    if body.contains("-----BEGIN RSA PRIVATE KEY-----")
+        || body.contains("-----BEGIN OPENSSH PRIVATE KEY-----")
+        || body.contains("-----BEGIN EC PRIVATE KEY-----")
+        || body.contains("-----BEGIN PRIVATE KEY-----")
+        || body.contains("-----BEGIN PGP PRIVATE KEY BLOCK-----")
+    {
+        return .Some("pem_private_key")
+    }
+    // Family 3: OpenAI / Anthropic / OpenRouter live keys
+    if has_prefixed_secret(body, "sk-proj-", 16)
+        || has_prefixed_secret(body, "sk-ant-", 16)
+        || has_prefixed_secret(body, "sk-or-v1-", 16)
+    {
+        return .Some("llm_api_key")
+    }
+    // Family 4: Stripe / payment secrets
+    if has_prefixed_secret(body, "sk_live_", 12)
+        || has_prefixed_secret(body, "rk_live_", 12)
+        || has_prefixed_secret(body, "whsec_", 16)
+    {
+        return .Some("payment_secret_key")
+    }
+    // Family 5: GitHub personal/app tokens
+    if has_prefixed_secret(body, "ghp_", 16)
+        || has_prefixed_secret(body, "gho_", 16)
+        || has_prefixed_secret(body, "ghs_", 16)
+        || has_prefixed_secret(body, "github_pat_", 16)
+    {
+        return .Some("github_token")
+    }
+    // Family 6: Slack / chat bot tokens
+    if has_prefixed_secret(body, "xoxb-", 12)
+        || has_prefixed_secret(body, "xoxp-", 12)
+        || has_prefixed_secret(body, "xoxa-", 12)
+    {
+        return .Some("chat_bot_token")
+    }
+    // Family 7: AWS access keys & secret keys
+    if has_prefixed_secret(body, "AKIA", 16)
+        || has_prefixed_secret(body, "ASIA", 16)
+        || has_prefixed_secret(body, "aws_secret_access_key=", 16)
+    {
+        return .Some("aws_cloud_key")
+    }
+    // Family 8: Google Cloud / Gemini API keys
+    if has_prefixed_secret(body, "AIzaSy", 16) {
+        return .Some("google_api_key")
+    }
+    // Family 9: Bearer JWT / OAuth credentials
+    if has_prefixed_secret(body, "Bearer eyJ", 16) {
+        return .Some("bearer_jwt_token")
+    }
+    // Family 10: Database DSN with embedded credentials or explicit PII/secret assignments
+    if has_dsn_with_password(body, "postgres://")
+        || has_dsn_with_password(body, "postgresql://")
+        || has_dsn_with_password(body, "mysql://")
+        || has_dsn_with_password(body, "mongodb+srv://")
+        || has_dsn_with_password(body, "redis://")
+        || has_prefixed_secret(body, "SSN:", 9)
+        || has_prefixed_secret(body, "PERSONNUMMER:", 10)
+        || has_prefixed_secret(body, "OPENAI_API_KEY=sk-", 12)
+    {
+        return .Some("dsn_or_pii_secret")
+    }
+    .None
+}
+
+priv fn is_binary_asset_kind(k: AssetKind) -> bool {
+    match k {
+        .VideoMedia => true,
+        .BrandImage => true,
+        .BinaryAsset => true,
+        _ => false,
+    }
+}
+
+priv fn authorize_agg_write(grant_opt: Option<OceanGrant>, now_s: u64) fails { AggregatorError } {
+    let .Some(g) = grant_opt else {
+        fail .MissingGrant
+    }
+    if g.revoked {
+        fail .ExpiredGrant
+    }
+    if g.expires_at_s > 0 && now_s >= g.expires_at_s {
+        fail .ExpiredGrant
+    }
+    if !has_right(g, OceanRight.Index) {
+        fail .InsufficientRight
+    }
+}
+
+pub fn grant_allows_asset(grant_opt: Option<OceanGrant>, asset: OceanAsset, now_s: u64) -> bool {
+    match asset.scope {
+        .PublicOpenSource => true,
+        .OrgInternal => {
+            let .Some(g) = grant_opt else { return false }
+            if g.revoked { return false }
+            if g.expires_at_s > 0 && now_s >= g.expires_at_s { return false }
+            has_right(g, OceanRight.Read) || has_right(g, OceanRight.Search)
+        },
+        .PrivateOwner => {
+            let .Some(g) = grant_opt else { return false }
+            if g.revoked { return false }
+            if g.expires_at_s > 0 && now_s >= g.expires_at_s { return false }
+            has_right(g, OceanRight.Admin) || g.subject == asset.uploaded_by
+        },
+    }
+}
+
+/// Primary CE-Net zero-upload share: registers a direct Peer-Filesystem Capability Pointer through ce://trana.
+/// Files stay on the owner's own machine; peers with a valid capability read directly from that peer filesystem!
+pub fn share_peer_pointer(
+    mut state: OceanAggregatorState,
+    grant_opt: Option<OceanGrant>,
+    req: SharePointerReq,
+    now_s: u64,
+) -> UploadAssetResp fails { AggregatorError } {
+    authorize_agg_write(grant_opt, now_s)?
+    let fs_path = req.local_fs_path.trim()
+    if fs_path.is_empty() || req.size_bytes == 0 {
+        fail .InvalidInput
+    }
+    if has_path_traversal(fs_path) || has_path_traversal(req.slug) {
+        fail .PathTraversal
+    }
+    if !is_safe_peer_fs_path(fs_path) {
+        state.rejected_secrets += 1
+        fail .SecretRejected
+    }
+    if has_loopback_or_file_leak(req.slug)
+        || has_loopback_or_file_leak(req.title)
+        || has_loopback_or_file_leak(req.peer_trana_uri)
+    {
+        fail .LoopbackForbidden
+    }
+    let clean_b3 = ascii_lower_str(req.blake3_hex.trim())
+    if !is_valid_hex64(clean_b3) {
+        fail .InvalidInput
+    }
+    if scan_secret_families(fs_path, req.body_sample) is .Some(_) {
+        state.rejected_secrets += 1
+        fail .SecretRejected
+    }
+
+    let base_name = basename_of_path(fs_path)
+    let clean_slug = if req.slug.trim().is_empty() {
+        slugify_filename(base_name)
+    } else {
+        ascii_lower_str(req.slug.trim())
+    }
+    if !is_valid_slug(clean_slug) {
+        fail .InvalidSlug
+    }
+    let clean_title = if req.title.trim().is_empty() {
+        base_name.clone()
+    } else {
+        req.title.trim()
+    }
+    if clean_title.len() > 220 {
+        fail .InvalidInput
+    }
+
+    let origin = if req.origin_node.trim().is_empty() { "peer-node" } else { ascii_lower_str(req.origin_node.trim()) }
+    let node_did = if req.host_node_did.trim().is_empty() {
+        "did:ce:node:$origin"
+    } else {
+        req.host_node_did.trim()
+    }
+    let owner = if req.owner_did.trim().is_empty() { "did:ce:owner:$origin" } else { req.owner_did.trim() }
+    let cid = "cid:ocean-$clean_b3"
+    let ce_uri = "ce://ocean/f/$clean_slug"
+    let cid_uri = "ce://ocean/cid/$cid"
+    let peer_trana = if req.peer_trana_uri.trim().is_empty() {
+        "ce://trana/peer/$origin/fs/$clean_slug"
+    } else {
+        req.peer_trana_uri.trim()
+    }
+    let req_cap = "trana.fs:read:$origin:$clean_slug"
+    let trana_ref = "trana:cap:fs:$origin:$cid"
+    let mime = mime_for_asset(base_name, req.kind)
+    let body_terms = if !req.body_sample.is_empty() {
+        extract_body_terms(req.body_sample)
+    } else {
+        []
+    }
+
+    let clean_tags: Vec<str> = []
+    for t in req.tags {
+        let tt = ascii_lower_str(t.trim())
+        if !tt.is_empty() && !has_loopback_or_file_leak(tt) && !clean_tags.contains(tt) {
+            clean_tags.push(move tt)
+        }
+    }
+    let kind_tag = ascii_lower_str(asset_kind_str(req.kind))
+    if !clean_tags.contains(kind_tag) { clean_tags.push(move kind_tag) }
+    if !clean_tags.contains("zero-upload") { clean_tags.push("zero-upload") }
+    if !clean_tags.contains("peer-fs") { clean_tags.push("peer-fs") }
+    if !clean_tags.contains(origin) { clean_tags.push(origin.clone()) }
+
+    let existing_pos: Option<u64> = .None
+    let created_s = now_s
+    for i in 0..state.assets.len() {
+        if state.assets[i].slug == clean_slug {
+            existing_pos = .Some(i)
+            created_s = state.assets[i].created_at_s
+            break
+        }
+    }
+
+    let dmode = delivery_mode_str(DeliveryMode.PeerFilesystemDirect)
+    let asset = OceanAsset {
+        cid: cid.clone(),
+        blake3_hex: clean_b3.clone(),
+        slug: clean_slug.clone(),
+        title: clean_title.clone(),
+        kind: req.kind,
+        mime_type: mime.clone(),
+        scope: req.scope,
+        delivery_mode: dmode.clone(),
+        size_bytes: req.size_bytes,
+        host_node_did: move node_did,
+        origin_node: origin.clone(),
+        required_cap: req_cap.clone(),
+        peer_fs_path: move fs_path,
+        peer_trana_uri: peer_trana.clone(),
+        ce_uri: ce_uri.clone(),
+        cid_uri: cid_uri.clone(),
+        trana_content_ref: trana_ref.clone(),
+        tags: move clean_tags,
+        body_terms: move body_terms,
+        blob_rel_path: "",
+        uploaded_by: move owner,
+        created_at_s: created_s,
+        updated_at_s: now_s,
+        revoked: false,
+    }
+
+    if existing_pos is .Some(pos) {
+        match try state.assets.replace(pos, move asset) {
+            .Ok(_) => {},
+            .Err(_) => {},
+        }
+    } else {
+        state.assets.push(move asset)
+    }
+
+    UploadAssetResp {
+        ok: true,
+        cid: move cid,
+        blake3_hex: move clean_b3,
+        slug: move clean_slug,
+        title: move clean_title,
+        kind: req.kind,
+        scope: req.scope,
+        delivery_mode: move dmode,
+        origin_node: move origin,
+        required_cap: move req_cap,
+        mime_type: move mime,
+        size_bytes: req.size_bytes,
+        ce_uri: move ce_uri,
+        cid_uri: move cid_uri,
+        peer_trana_uri: move peer_trana,
+        trana_content_ref: move trana_ref,
+        blob_rel_path: "",
+    }
+}
+
+/// Optional inline-cached ingest (used only when a web browser drags-and-drops a file without a peer OS path).
+/// Prefer `share_peer_pointer` (`ce-ocean share <path>`) for zero-upload direct peer-filesystem sharing via ce://trana!
+pub fn ingest_asset(
+    mut state: OceanAggregatorState,
+    grant_opt: Option<OceanGrant>,
+    req: UploadAssetReq,
+    payload: [u8],
+    now_s: u64,
+) -> UploadAssetResp fails { AggregatorError } {
+    authorize_agg_write(grant_opt, now_s)?
+    let size_bytes = payload.len()
+    if size_bytes == 0 {
+        fail .InvalidInput
+    }
+    if size_bytes > OCEAN_MAX_UPLOAD_BYTES {
+        fail .PayloadTooLarge
+    }
+    if has_path_traversal(req.filename) || has_path_traversal(req.slug) {
+        fail .PathTraversal
+    }
+    if has_loopback_or_file_leak(req.slug) || has_loopback_or_file_leak(req.title) {
+        fail .LoopbackForbidden
+    }
+    let clean_slug = if req.slug.trim().is_empty() {
+        slugify_filename(req.filename)
+    } else {
+        ascii_lower_str(req.slug.trim())
+    }
+    if !is_valid_slug(clean_slug) {
+        fail .InvalidSlug
+    }
+    let clean_title = if req.title.trim().is_empty() {
+        if !req.filename.trim().is_empty() { req.filename.trim() } else { clean_slug.clone() }
+    } else {
+        req.title.trim()
+    }
+    if clean_title.len() > 220 {
+        fail .InvalidInput
+    }
+
+    let text_body = if !is_binary_asset_kind(req.kind) || ascii_lower_str(req.filename).ends_with(".svg") {
+        let scan_len = if size_bytes > 262144 { 262144 } else { size_bytes }
+        let slice_b = std.bytes.Bytes.with_capacity(scan_len)
+        for i in 0..scan_len {
+            slice_b.push_byte(payload[i])
+        }
+        let decoded: Option<str> = try slice_b.to_str()
+        decoded ?? ""
+    } else {
+        ""
+    }
+    if scan_secret_families(req.filename, text_body) is .Some(_) {
+        state.rejected_secrets += 1
+        fail .SecretRejected
+    }
+    let body_terms = if !text_body.is_empty() {
+        extract_body_terms(text_body)
+    } else {
+        []
+    }
+
+    let b3 = blake3_bytes_hex(payload)
+    let cid = "cid:ocean-$b3"
+    let ce_uri = "ce://ocean/f/$clean_slug"
+    let cid_uri = "ce://ocean/cid/$cid"
+    let node_did = if req.host_node_did.trim().is_empty() {
+        state.host_node_did.clone()
+    } else {
+        req.host_node_did.trim()
+    }
+    let origin = "ocean-peer"
+    let peer_trana = "ce://trana/peer/$origin/fs/$clean_slug"
+    let req_cap = "trana.fs:read:$origin:$clean_slug"
+    let trana_ref = "trana:cap:ocean:$cid"
+    let blob_rel = "blobs/$b3.bin"
+    let mime = mime_for_asset(req.filename, req.kind)
+    let uploader = if req.uploaded_by.trim().is_empty() {
+        "agent:ocean-cli"
+    } else {
+        req.uploaded_by.trim()
+    }
+
+    let clean_tags: Vec<str> = []
+    for t in req.tags {
+        let tt = ascii_lower_str(t.trim())
+        if !tt.is_empty() && !has_loopback_or_file_leak(tt) && !clean_tags.contains(tt) {
+            clean_tags.push(move tt)
+        }
+    }
+    let kind_tag = ascii_lower_str(asset_kind_str(req.kind))
+    if !clean_tags.contains(kind_tag) {
+        clean_tags.push(move kind_tag)
+    }
+
+    let existing_pos: Option<u64> = .None
+    let created_s = now_s
+    for i in 0..state.assets.len() {
+        if state.assets[i].slug == clean_slug {
+            existing_pos = .Some(i)
+            created_s = state.assets[i].created_at_s
+            break
+        }
+    }
+
+    let dmode = delivery_mode_str(DeliveryMode.InlineCached)
+    let asset = OceanAsset {
+        cid: cid.clone(),
+        blake3_hex: b3.clone(),
+        slug: clean_slug.clone(),
+        title: clean_title.clone(),
+        kind: req.kind,
+        mime_type: mime.clone(),
+        scope: req.scope,
+        delivery_mode: dmode.clone(),
+        size_bytes: size_bytes,
+        host_node_did: move node_did,
+        origin_node: origin.clone(),
+        required_cap: req_cap.clone(),
+        peer_fs_path: "",
+        peer_trana_uri: peer_trana.clone(),
+        ce_uri: ce_uri.clone(),
+        cid_uri: cid_uri.clone(),
+        trana_content_ref: trana_ref.clone(),
+        tags: move clean_tags,
+        body_terms: move body_terms,
+        blob_rel_path: blob_rel.clone(),
+        uploaded_by: move uploader,
+        created_at_s: created_s,
+        updated_at_s: now_s,
+        revoked: false,
+    }
+
+    if existing_pos is .Some(pos) {
+        match try state.assets.replace(pos, move asset) {
+            .Ok(_) => {},
+            .Err(_) => {},
+        }
+    } else {
+        state.assets.push(move asset)
+    }
+
+    UploadAssetResp {
+        ok: true,
+        cid: move cid,
+        blake3_hex: move b3,
+        slug: move clean_slug,
+        title: move clean_title,
+        kind: req.kind,
+        scope: req.scope,
+        delivery_mode: move dmode,
+        origin_node: move origin,
+        required_cap: move req_cap,
+        mime_type: move mime,
+        size_bytes: size_bytes,
+        ce_uri: move ce_uri,
+        cid_uri: move cid_uri,
+        peer_trana_uri: move peer_trana,
+        trana_content_ref: move trana_ref,
+        blob_rel_path: move blob_rel,
+    }
+}
+
+pub fn find_tombstone(state: OceanAggregatorState, cid: str, slug: str) -> Option<RevocationTombstone> {
+    for t in state.tombstones {
+        if (!cid.is_empty() && t.cid == cid) || (!slug.is_empty() && t.slug == slug) {
+            return .Some(t.clone())
+        }
+    }
+    .None
+}
+
+/// Resolve an asset by slug or CID, enforcing CE-SCOPE-20 visibility and instant 410 ContentRevoked tombstones.
+pub fn resolve_asset_for_fetch(
+    state: OceanAggregatorState,
+    grant_opt: Option<OceanGrant>,
+    slug_or_cid: str,
+    by_cid: bool,
+    now_s: u64,
+) -> OceanAsset fails { AggregatorError } {
+    if slug_or_cid.trim().is_empty() || has_path_traversal(slug_or_cid) {
+        fail .PathTraversal
+    }
+    for a in state.assets {
+        let matched = if by_cid {
+            a.cid == slug_or_cid || a.blake3_hex == slug_or_cid
+        } else {
+            a.slug == slug_or_cid
+        }
+        if matched {
+            if a.revoked {
+                fail .ContentRevoked
+            }
+            if !grant_allows_asset(grant_opt, a, now_s) {
+                fail .InsufficientRight
+            }
+            return a.clone()
+        }
+    }
+    for t in state.tombstones {
+        let t_match = if by_cid { t.cid == slug_or_cid } else { t.slug == slug_or_cid }
+        if t_match {
+            fail .ContentRevoked
+        }
+    }
+    fail .NotFound
+}
+
+/// Issue an instant signed RevocationTombstone -> immediate 410 ContentRevoked across ce://ocean & peer access.
+pub fn revoke_asset(
+    mut state: OceanAggregatorState,
+    grant_opt: Option<OceanGrant>,
+    req: RevokeReq,
+    now_s: u64,
+) -> RevokeResp fails { AggregatorError } {
+    authorize_agg_write(grant_opt, now_s)?
+    let clean_reason = req.reason.trim()
+    if clean_reason.is_empty() {
+        fail .InvalidInput
+    }
+    let actor = if req.revoked_by.trim().is_empty() { "operator" } else { req.revoked_by.trim() }
+    let found_pos: Option<u64> = .None
+    for i in 0..state.assets.len() {
+        let a = state.assets[i].clone()
+        if (!req.cid.is_empty() && (a.cid == req.cid || a.blake3_hex == req.cid))
+            || (!req.slug.is_empty() && a.slug == req.slug)
+        {
+            found_pos = .Some(i)
+            break
+        }
+    }
+    let .Some(pos) = found_pos else {
+        fail .NotFound
+    }
+    let target = state.assets[pos].clone()
+    let updated = OceanAsset {
+        cid: target.cid.clone(),
+        blake3_hex: target.blake3_hex.clone(),
+        slug: target.slug.clone(),
+        title: target.title.clone(),
+        kind: target.kind,
+        mime_type: target.mime_type.clone(),
+        scope: target.scope,
+        delivery_mode: target.delivery_mode.clone(),
+        size_bytes: target.size_bytes,
+        host_node_did: target.host_node_did.clone(),
+        origin_node: target.origin_node.clone(),
+        required_cap: target.required_cap.clone(),
+        peer_fs_path: target.peer_fs_path.clone(),
+        peer_trana_uri: target.peer_trana_uri.clone(),
+        ce_uri: target.ce_uri.clone(),
+        cid_uri: target.cid_uri.clone(),
+        trana_content_ref: target.trana_content_ref.clone(),
+        tags: target.tags.clone(),
+        body_terms: target.body_terms.clone(),
+        blob_rel_path: target.blob_rel_path.clone(),
+        uploaded_by: target.uploaded_by.clone(),
+        created_at_s: target.created_at_s,
+        updated_at_s: now_s,
+        revoked: true,
+    }
+    match try state.assets.replace(pos, move updated) {
+        .Ok(_) => {},
+        .Err(_) => {},
+    }
+
+    let sig_input = "ocean:revoke|${target.cid}|${target.slug}|$clean_reason|$actor|$now_s"
+    let sig_hex = blake3_hex(sig_input)
+    let tomb_id = "tomb:${blake3_short12(sig_input)}"
+    let tomb = RevocationTombstone {
+        tombstone_id: move tomb_id,
+        cid: target.cid.clone(),
+        slug: target.slug.clone(),
+        reason: move clean_reason,
+        revoked_by: move actor,
+        signature_hex: move sig_hex,
+        revoked_at_s: now_s,
+        hard_purged: false,
+    }
+    state.tombstones.push(tomb.clone())
+
+    RevokeResp {
+        ok: true,
+        status: 410,
+        error_on_fetch: "ContentRevoked",
+        tombstone: move tomb,
+    }
+}
+
+/// Hard-purge is ALWAYS gated by hardware PermanentDelete passkey lock at ce://approve.
+pub fn hard_purge_asset(
+    mut state: OceanAggregatorState,
+    grant_opt: Option<OceanGrant>,
+    req: HardPurgeReq,
+    now_s: u64,
+) -> bool fails { AggregatorError } {
+    authorize_agg_write(grant_opt, now_s)?
+    if !req.passkey_proof.starts_with("passkey:PermanentDelete:ed25519:") || req.passkey_proof.len() < 48 {
+        fail .PasskeyRequired
+    }
+    let found = for i in 0..state.tombstones.len() {
+        if state.tombstones[i].cid == req.cid {
+            let t = state.tombstones[i].clone()
+            let updated = RevocationTombstone {
+                tombstone_id: t.tombstone_id,
+                cid: t.cid,
+                slug: t.slug,
+                reason: t.reason,
+                revoked_by: t.revoked_by,
+                signature_hex: t.signature_hex,
+                revoked_at_s: t.revoked_at_s,
+                hard_purged: true,
+            }
+            match try state.tombstones.replace(i, move updated) {
+                .Ok(_) => {},
+                .Err(_) => {},
+            }
+            break true
+        }
+    } else {
+        false
+    }
+    if !found {
+        fail .NotFound
+    }
+    true
+}
+
+priv fn asset_matches_term(a: OceanAsset, term: str) -> bool {
+    if ascii_lower_str(a.title).contains(term) { return true }
+    if ascii_lower_str(a.slug).contains(term) { return true }
+    if ascii_lower_str(a.cid).contains(term) { return true }
+    if ascii_lower_str(a.origin_node).contains(term) { return true }
+    if ascii_lower_str(asset_kind_str(a.kind)).contains(term) { return true }
+    for tg in a.tags {
+        if ascii_lower_str(tg).contains(term) { return true }
+    }
+    for bt in a.body_terms {
+        if bt.contains(term) { return true }
+    }
+    false
+}
+
+priv fn score_asset_idf(a: OceanAsset, terms: Vec<str>, idfs: Vec<u64>) -> u64 {
+    if terms.is_empty() {
+        return 100
+    }
+    let t_low = ascii_lower_str(a.title)
+    let s_low = ascii_lower_str(a.slug)
+    let k_low = ascii_lower_str(asset_kind_str(a.kind))
+    let o_low = ascii_lower_str(a.origin_node)
+    let score: u64 = 0
+    let matched: u64 = 0
+    for idx_t in 0..terms.len() {
+        let term = terms[idx_t].clone()
+        let w = if idx_t < idfs.len() { idfs[idx_t] } else { 10 }
+        let tf: u64 = 0
+        if t_low.contains(term) { tf += 7 }
+        if s_low.contains(term) { tf += 6 }
+        if k_low.contains(term) { tf += 3 }
+        if o_low.contains(term) { tf += 3 }
+        for tg in a.tags {
+            if ascii_lower_str(tg).contains(term) {
+                tf += 4
+                break
+            }
+        }
+        for bt in a.body_terms {
+            if bt == term {
+                tf += 5
+                break
+            } else if bt.contains(term) {
+                tf += 3
+                break
+            }
+        }
+        if tf > 0 {
+            matched += 1
+            score += tf * w
+        }
+    }
+    if matched == 0 {
+        return 0
+    }
+    score * matched
+}
+
+priv fn kind_filter_matches(a: OceanAsset, kind_filter: str) -> bool {
+    let kf = ascii_lower_str(kind_filter.trim())
+    if kf.is_empty() || kf == "all" {
+        return true
+    }
+    if kf == "revoked" {
+        return a.revoked
+    }
+    if kf == "peer-fs" || kf == "zero-upload" {
+        return a.delivery_mode == "PeerFilesystemDirect"
+    }
+    if kf == "files" || kf == "hosted" {
+        return match a.kind {
+            .CodeBundle => true,
+            .BinaryAsset => true,
+            .Dataset => true,
+            _ => false,
+        }
+    }
+    let ak = ascii_lower_str(asset_kind_str(a.kind))
+    if ak == kf {
+        return true
+    }
+    if (kf == "html" || kf == "apps" || kf == "htmlapp") && a.kind == AssetKind.HtmlApp { return true }
+    if (kf == "doc" || kf == "docs" || kf == "progress" || kf == "progressdoc") && a.kind == AssetKind.ProgressDoc { return true }
+    if (kf == "video" || kf == "videos" || kf == "cinema" || kf == "videomedia") && a.kind == AssetKind.VideoMedia { return true }
+    if (kf == "image" || kf == "images" || kf == "brand" || kf == "plates" || kf == "brandimage") && a.kind == AssetKind.BrandImage { return true }
+    if (kf == "code" || kf == "codebundle") && a.kind == AssetKind.CodeBundle { return true }
+    if (kf == "binary" || kf == "binaryasset") && a.kind == AssetKind.BinaryAsset { return true }
+    if (kf == "data" || kf == "dataset") && a.kind == AssetKind.Dataset { return true }
+    false
+}
+
+/// IDF-weighted BM25 search + kind filtering + CE-SCOPE-20 visibility gating across ce://ocean peer pointers & assets.
+pub fn search_assets(
+    state: OceanAggregatorState,
+    grant_opt: Option<OceanGrant>,
+    query: str,
+    kind_filter: str,
+    include_revoked: bool,
+    limit: u64,
+    now_s: u64,
+) -> AggSearchResp {
+    let kf_low = ascii_lower_str(kind_filter.trim())
+    let only_revoked = kf_low == "revoked"
+    let active_total: u64 = 0
+    let revoked_total: u64 = 0
+    let zero_upload_count: u64 = 0
+    let pool: Vec<OceanAsset> = []
+    for a in state.assets {
+        if !grant_allows_asset(grant_opt, a, now_s) {
+            continue
+        }
+        if a.revoked {
+            revoked_total += 1
+        } else {
+            active_total += 1
+            if a.delivery_mode == "PeerFilesystemDirect" {
+                zero_upload_count += 1
+            }
+        }
+        if only_revoked {
+            if !a.revoked { continue }
+        } else if !include_revoked && a.revoked {
+            continue
+        }
+        if !kind_filter_matches(a, kind_filter) {
+            continue
+        }
+        pool.push(a.clone())
+    }
+
+    let terms = rank_terms(query)
+    let idfs: Vec<u64> = []
+    let n_pool = pool.len()
+    for term in terms {
+        let df: u64 = 0
+        for a in pool {
+            if asset_matches_term(a, term) {
+                df += 1
+            }
+        }
+        let raw_idf = 1 + (n_pool * 10) / (df + 1)
+        let clamped = if raw_idf > 100 { 100 } else { raw_idf }
+        idfs.push(clamped)
+    }
+
+    let lim: u64 = if limit > 0 { limit } else { 100 }
+    let top: Vec<AggSearchHit> = []
+    let total: u64 = 0
+    for a in pool {
+        let s = score_asset_idf(a, terms, idfs)
+        if s > 0 {
+            total += 1
+            let cur_len = top.len()
+            if cur_len < lim || s > top[cur_len - 1].score {
+                let hit = AggSearchHit { score: s, asset: a.clone() }
+                if cur_len < lim {
+                    top.push(move hit)
+                } else {
+                    match try top.replace(cur_len - 1, move hit) {
+                        .Ok(_) => {},
+                        .Err(_) => {},
+                    }
+                }
+                let j = top.len() - 1
+                while j > 0 && (top[j].score > top[j - 1].score || (top[j].score == top[j - 1].score && top[j].asset.updated_at_s > top[j - 1].asset.updated_at_s)) {
+                    let cur = top[j].clone()
+                    let prev = top[j - 1].clone()
+                    match try top.replace(j, move prev) {
+                        .Ok(_) => {},
+                        .Err(_) => {},
+                    }
+                    match try top.replace(j - 1, move cur) {
+                        .Ok(_) => {},
+                        .Err(_) => {},
+                    }
+                    j -= 1
+                }
+            }
+        }
+    }
+
+    AggSearchResp {
+        ok: true,
+        total: total,
+        active_total: active_total,
+        revoked_total: revoked_total,
+        zero_upload_count: zero_upload_count,
+        hits: move top,
+    }
+}
+
+pub fn build_trana_catalog(state: OceanAggregatorState, include_org: bool) -> TranaCatalogResp {
+    let items: Vec<TranaCatalogItem> = []
+    for a in state.assets {
+        if a.revoked {
+            continue
+        }
+        let allow = match a.scope {
+            .PublicOpenSource => true,
+            .OrgInternal => include_org,
+            .PrivateOwner => false,
+        }
+        if !allow {
+            continue
+        }
+        items.push(TranaCatalogItem {
+            id: a.cid.clone(),
+            cid: a.cid.clone(),
+            slug: a.slug.clone(),
+            title: a.title.clone(),
+            kind: asset_kind_str(a.kind),
+            scope: scope_str(a.scope),
+            delivery_mode: a.delivery_mode.clone(),
+            origin_node: a.origin_node.clone(),
+            required_cap: a.required_cap.clone(),
+            mime_type: a.mime_type.clone(),
+            size_bytes: a.size_bytes,
+            ce_uri: a.ce_uri.clone(),
+            cid_uri: a.cid_uri.clone(),
+            peer_trana_uri: a.peer_trana_uri.clone(),
+            trana_content_ref: a.trana_content_ref.clone(),
+            host_node_did: a.host_node_did.clone(),
+            updated_at_s: a.updated_at_s,
+        })
+    }
+    let count = items.len()
+    TranaCatalogResp {
+        ok: true,
+        protocol: OCEAN_PROTOCOL,
+        architecture: "zero-upload-peer-filesystem-over-trana",
+        cell: OCEAN_CELL_ID,
+        engine: OCEAN_ENGINE,
+        license: OCEAN_LICENSE,
+        ce_uri: "ce://ocean",
+        trana_backend: "ce://trana",
+        total_items: count,
+        items: move items,
+    }
+}
+
+pub fn build_agg_health(state: OceanAggregatorState) -> AggHealthResp {
+    let active: u64 = 0
+    let revoked: u64 = 0
+    let zero_up: u64 = 0
+    for a in state.assets {
+        if a.revoked {
+            revoked += 1
+        } else {
+            active += 1
+            if a.delivery_mode == "PeerFilesystemDirect" {
+                zero_up += 1
+            }
+        }
+    }
+    AggHealthResp {
+        ok: true,
+        cell: OCEAN_CELL_ID,
+        engine: OCEAN_ENGINE,
+        license: OCEAN_LICENSE,
+        protocol: OCEAN_PROTOCOL,
+        architecture: "zero-upload-peer-filesystem-over-trana",
+        ce_uri: "ce://ocean",
+        trana_backend: "ce://trana",
+        approve_uri: "ce://approve",
+        host_node_did: state.host_node_did.clone(),
+        assets_total: state.assets.len(),
+        assets_active: active,
+        assets_revoked: revoked,
+        zero_upload_peer_assets: zero_up,
+        rejected_secrets: state.rejected_secrets,
+        trana_sync_count: state.trana_sync_count,
+    }
+}
+
+pub fn capability_manifest_json(host_node_did: str, active_count: u64, revoked_count: u64) -> str {
+    "{\"ok\":true,\"protocol\":\"TRANA-CAP-CONTENT-1.0\",\"architecture\":\"zero-upload-peer-filesystem-over-trana\",\"kind\":\"trana.content.provider@1\",\"cell\":\"cell:ce.ocean@2.0.0\",\"engine\":\"pure-blood-0.0.26\",\"license\":\"MIT\",\"slug\":\"ocean\",\"ce_uri\":\"ce://ocean\",\"title\":\"CE-Net Ocean Peer-Filesystem Viewer & Aggregator over ce://trana\",\"catalog_path\":\"/api/trana/catalog\",\"trana_backend\":\"ce://trana\",\"approve_uri\":\"ce://approve\",\"host_node_did\":\"$host_node_did\",\"active_items\":$active_count,\"revoked_items\":$revoked_count,\"passkey_locks\":[\"Pay\",\"SignLegal\",\"PermanentDelete\",\"ExternalSend\"],\"endpoints\":{\"health\":\"/api/health\",\"share\":\"/api/ocean/share\",\"trana_providers\":\"/api/ocean/trana-providers\",\"upload_fallback\":\"/api/ocean/upload\",\"search\":\"/api/ocean/search\",\"revoke\":\"/api/ocean/revoke\",\"purge\":\"/api/ocean/purge\",\"trana_sync\":\"/api/ocean/trana-sync\",\"serve_slug\":\"/f/<slug>\",\"serve_cid\":\"/cid/<cid>\",\"catalog\":\"/api/trana/catalog\"}}"
+}

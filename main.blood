@@ -1,0 +1,406 @@
+namespace ocean_core
+
+@derive(std.Json)
+pub struct ErrorResp {
+    pub ok: bool,
+    pub error: str,
+}
+
+@derive(Copy, std.Json)
+pub struct IndexDirResp {
+    pub ok: bool,
+    pub indexed: u64,
+    pub skipped_secrets: u64,
+    pub total_docs: u64,
+}
+
+priv fn emit(s: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(s) catch {
+        std.sys.IoError { .. } => std.sys.Stdio.eprintln("ocean-blood-core: stdout write failed")
+    }
+}
+
+priv fn err_str(e: OceanError) -> str {
+    match e {
+        .MissingGrant => "MissingGrant",
+        .ExpiredGrant => "ExpiredGrant",
+        .InsufficientRight => "InsufficientRight",
+        .SecretPathRejected => "SecretPathRejected",
+        .InvalidInput => "InvalidInput",
+        .NotFound => "NotFound",
+    }
+}
+
+priv fn env_or(key: str, fallback: str) -> str needs { std.sys.Env } {
+    match std.sys.Env.var(key) {
+        .Some(v) => if !v.trim().is_empty() { v.trim() } else { fallback.clone() },
+        .None => fallback.clone(),
+    }
+}
+
+priv fn default_store_path() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    "$home/.local/state/ocean-blood-core/index.json"
+}
+
+priv fn load_index(path: str) -> OceanIndex needs { std.sys.Fs } {
+    let has = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+    if !has {
+        return empty_index()
+    }
+    let raw = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => return empty_index(),
+        std.Malformed { .. } => return empty_index(),
+    }
+    std.json.decode<OceanIndex>(raw) catch {
+        std.json.Bad { .. } => empty_index(),
+    }
+}
+
+priv fn save_index(path: str, idx: OceanIndex) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = std.path.parent(path) catch { NotFound { .. } => "." }
+    std.sys.Fs.make_dir_all(dir)?
+    let body = std.json.encode(idx)
+    std.sys.write_text(path, body)?
+}
+
+priv fn is_scannable_text(name: str) -> bool {
+    name.ends_with(".md")
+        || name.ends_with(".txt")
+        || name.ends_with(".blood")
+        || name.ends_with(".toml")
+        || name.ends_with(".json")
+        || name.ends_with(".yaml")
+        || name.ends_with(".yml")
+        || name.ends_with(".py")
+        || name.ends_with(".sh")
+        || name.ends_with(".rs")
+        || name.ends_with(".se")
+        || name.ends_with(".sru")
+        || name.ends_with(".xml")
+        || name.ends_with(".html")
+        || name == "LICENSE"
+        || name == "Makefile"
+}
+
+priv fn index_directory_rec(
+    mut idx: OceanIndex,
+    grant: OceanGrant,
+    project: str,
+    device: str,
+    dir: str,
+    depth: u64,
+    now_s: u64,
+    mut added: u64,
+    mut skipped: u64,
+) needs { std.sys.Fs } {
+    if depth > 4 {
+        return
+    }
+    let entries = std.sys.Fs.list(dir) catch {
+        std.sys.IoError { .. } => return,
+    }
+    for ent in entries {
+        let name = ent.name.clone()
+        if name.starts_with(".") || name == "target" || name == "node_modules" || name == ".git" {
+            continue
+        }
+        let full = std.path.join(dir, name)
+        let sub_list = try std.sys.Fs.list(full)
+        if sub_list.is_ok() {
+            index_directory_rec(mut idx, grant, project, device, full, depth + 1, now_s, mut added, mut skipped)
+        } else {
+            if is_secret_path(full) {
+                skipped += 1
+                idx.rejected_secrets += 1
+                continue
+            }
+            let id_short = blake3_short12("$device:$full")
+            let content_cid = blake3_hex("path:$device:$full")
+            let size_b: u64 = 0
+            let bterms: Vec<str> = []
+            if is_scannable_text(name) {
+                let text_opt: Option<str> = try std.sys.Fs.read_text(full)
+                if text_opt is .Some(body) {
+                    if contains_secret_content(body) {
+                        skipped += 1
+                        idx.rejected_secrets += 1
+                        continue
+                    }
+                    size_b = body.len()
+                    content_cid = blake3_hex(body)
+                    bterms = extract_body_terms(body)
+                }
+            }
+            let kind = if project == "fortnox" || project == "accounting" || name.ends_with(".se") || name.ends_with(".xml") || name.ends_with(".sru") {
+                DocKind.Accounting
+            } else {
+                DocKind.Doc
+            }
+            let doc_id = "doc:$project/$id_short"
+            let tags: Vec<str> = [project.clone(), device.clone(), "blake3"]
+            if name.ends_with(".se") { tags.push("sie4") }
+            if name.ends_with(".pdf") { tags.push("pdf") }
+            if name.ends_with(".md") { tags.push("markdown") }
+            if name.ends_with(".html") { tags.push("dashboard") }
+            if name.ends_with(".blood") { tags.push("blood") }
+            let d = DocEntry {
+                id: doc_id,
+                kind: kind,
+                project: project.clone(),
+                device: device.clone(),
+                path: full,
+                title: name,
+                tags: tags,
+                body_terms: bterms,
+                content_hash: content_cid,
+                size_bytes: size_b,
+                seen_at_s: now_s,
+            }
+            match try upsert_doc(mut idx, .Some(grant.clone()), now_s, move d) {
+                .Ok(_) => {},
+                .Err(_) => {
+                    skipped += 1
+                },
+            }
+            added += 1
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() == 0 {
+            emit("usage: ocean-blood-core <serve|health|counts|index-dir|get|search|merge-json|forks|export-json> [args...]\n")
+            return 2
+        }
+        let op = args[0].clone()
+        if op == "share" || op == "ls" || op == "find" || op == "revoke" || op == "trana-sync" || op == "agg-health" || op == "open" {
+            return run_ocean_remote_cli(op, args)
+        }
+        if op == "serve" {
+            let home = env_or("HOME", "/tmp")
+            let port_s = env_or("CE_OCEAN_PORT", "19852")
+            let data_dir = env_or("CE_OCEAN_DATA_DIR", std.path.join(home, ".local/state/ce-ocean"))
+            let web_dir = env_or("CE_OCEAN_WEB_DIR", std.path.join(home, "dev/ocean-blood-core/web"))
+            let node_did = env_or("CE_OCEAN_NODE_DID", "did:ce:node:ocean")
+            let trana_url = env_or("CE_OCEAN_TRANA_REGISTER_URL", "")
+            let trana_cat_url = env_or("CE_OCEAN_TRANA_CATALOG_URL", "")
+            let trana_grant = env_or("CE_OCEAN_TRANA_GRANT", "g-root-cenet")
+
+            let i: u64 = 1
+            while i < args.len() {
+                let a = args[i]
+                if a == "--port" && i + 1 < args.len() {
+                    port_s = args[i + 1].clone()
+                    i += 2
+                } else if a == "--data-dir" && i + 1 < args.len() {
+                    data_dir = args[i + 1].clone()
+                    i += 2
+                } else if a == "--web-dir" && i + 1 < args.len() {
+                    web_dir = args[i + 1].clone()
+                    i += 2
+                } else if a == "--node-did" && i + 1 < args.len() {
+                    node_did = args[i + 1].clone()
+                    i += 2
+                } else if a == "--trana-url" && i + 1 < args.len() {
+                    trana_url = args[i + 1].clone()
+                    i += 2
+                } else if a == "--trana-catalog-url" && i + 1 < args.len() {
+                    trana_cat_url = args[i + 1].clone()
+                    i += 2
+                } else {
+                    i += 1
+                }
+            }
+
+            let port_u64 = std.num.parse_u64(port_s) catch {
+                std.Malformed { .. } => 19852,
+                std.Overflow { .. } => 19852,
+            }
+            let port = if port_u64 == 0 || port_u64 > 65535 { 19852u16 } else { port_u64.to_u16() }
+            let state_path = std.path.join(data_dir, "aggregator.json")
+            let cfg = OceanServerConfig {
+                host_node_did: move node_did,
+                data_dir: move data_dir,
+                state_path: move state_path,
+                web_dir: move web_dir,
+                trana_register_url: move trana_url,
+                trana_catalog_url: move trana_cat_url,
+                trana_grant_id: move trana_grant,
+            }
+            provide { std.tasks.PoolTasks } {
+                return serve_ocean_http(port, cfg)
+            }
+        }
+
+        let store = default_store_path()
+        let admin_grant = OceanGrant {
+            grant_id: "g-ocean-cli",
+            subject: "cli",
+            rights: [OceanRight.Admin],
+            projects: [],
+            devices: [],
+            expires_at_s: 0,
+            revoked: false,
+        }
+        let idx = load_index(store)
+        if op == "health" {
+            let h = HealthResp {
+                ok: true,
+                api: "ocean.core",
+                version: "2.0.0",
+                docs: idx.docs.len(),
+                versions: idx.versions.len(),
+            }
+            let out = std.json.encode(h)
+            emit("$out\n")
+            return 0
+        }
+        if op == "counts" {
+            let c = counts_op(idx, .Some(admin_grant), 1) catch {
+                e => {
+                    emit(std.json.encode(ErrorResp { ok: false, error: err_str(e) }))
+                    return 1
+                }
+            }
+            let out = std.json.encode(c)
+            emit("$out\n")
+            return 0
+        }
+        if op == "index-dir" {
+            if args.len() < 4 {
+                emit(std.json.encode(ErrorResp { ok: false, error: "UsageIndexDirProjectDevicePath" }))
+                return 2
+            }
+            let project = args[1].clone()
+            let device = args[2].clone()
+            let dir = args[3].clone()
+            let added: u64 = 0
+            let skipped: u64 = 0
+            index_directory_rec(mut idx, admin_grant, project, device, dir, 0, 1798500000, mut added, mut skipped)
+            save_index(store, idx) catch {
+                std.sys.IoError { .. } => {
+                    emit(std.json.encode(ErrorResp { ok: false, error: "SaveIndexFailed" }))
+                    return 1
+                }
+            }
+            let resp = IndexDirResp {
+                ok: true,
+                indexed: added,
+                skipped_secrets: skipped,
+                total_docs: idx.docs.len(),
+            }
+            let out = std.json.encode(resp)
+            emit("$out\n")
+            return 0
+        }
+        if op == "get" {
+            if args.len() < 2 {
+                emit(std.json.encode(ErrorResp { ok: false, error: "UsageGetDocId" }))
+                return 2
+            }
+            let doc_id = args[1].clone()
+            let d = get_doc_entry(idx, .Some(admin_grant), doc_id, 1) catch {
+                e => {
+                    emit(std.json.encode(ErrorResp { ok: false, error: err_str(e) }))
+                    return 1
+                }
+            }
+            if is_secret_path(d.path) {
+                emit(std.json.encode(ErrorResp { ok: false, error: "SecretPathRejected" }))
+                return 1
+            }
+            let body_opt: Option<str> = try std.sys.Fs.read_text(d.path)
+            let body = body_opt ?? ""
+            if contains_secret_content(body) {
+                emit(std.json.encode(ErrorResp { ok: false, error: "SecretPathRejected" }))
+                return 1
+            }
+            let resp = GetDocResp {
+                ok: true,
+                untrusted_data: true,
+                provenance: "ce://ocean/${d.device}/${d.project}",
+                cid: d.content_hash.clone(),
+                device: d.device.clone(),
+                project: d.project.clone(),
+                path: d.path.clone(),
+                visibility: project_visibility(d.project),
+                body: body,
+            }
+            let out = std.json.encode(resp)
+            emit("$out\n")
+            return 0
+        }
+        if op == "search" {
+            let q = if args.len() >= 2 { args[1].clone() } else { "" }
+            let proj = if args.len() >= 3 { args[2].clone() } else { "" }
+            let lim: u64 = 50
+            let resp = search_docs(idx, .Some(admin_grant), SearchReq {
+                query: q,
+                project: proj,
+                device: "",
+                limit: lim,
+            }, 1) catch {
+                e => {
+                    emit(std.json.encode(ErrorResp { ok: false, error: err_str(e) }))
+                    return 1
+                }
+            }
+            let out = std.json.encode(resp)
+            emit("$out\n")
+            return 0
+        }
+        if op == "merge-json" {
+            if args.len() < 2 {
+                emit(std.json.encode(ErrorResp { ok: false, error: "UsageMergeJsonPath" }))
+                return 2
+            }
+            let src_path = args[1].clone()
+            let other = load_index(src_path)
+            let merged: u64 = 0
+            let skipped: u64 = 0
+            for d in other.docs {
+                match try upsert_doc(mut idx, .Some(admin_grant.clone()), d.seen_at_s, d.clone()) {
+                    .Ok(true) => { merged += 1 },
+                    .Ok(false) => {},
+                    .Err(_) => { skipped += 1 },
+                }
+            }
+            save_index(store, idx) catch {
+                std.sys.IoError { .. } => {
+                    emit(std.json.encode(ErrorResp { ok: false, error: "SaveIndexFailed" }))
+                    return 1
+                }
+            }
+            let resp = IndexDirResp {
+                ok: true,
+                indexed: merged,
+                skipped_secrets: skipped,
+                total_docs: idx.docs.len(),
+            }
+            let out = std.json.encode(resp)
+            emit("$out\n")
+            return 0
+        }
+        if op == "forks" {
+            let resp = detect_forks(idx, .Some(admin_grant), 1) catch {
+                e => {
+                    emit(std.json.encode(ErrorResp { ok: false, error: err_str(e) }))
+                    return 1
+                }
+            }
+            let out = std.json.encode(resp)
+            emit("$out\n")
+            return 0
+        }
+        if op == "export-json" {
+            let out = std.json.encode(idx)
+            emit("$out\n")
+            return 0
+        }
+        emit(std.json.encode(ErrorResp { ok: false, error: "UnknownOp" }))
+        1
+    }
+}
